@@ -2,6 +2,7 @@
 /*
 !/.gitignore
 !/README.md
+!/INSTALL.md
 !/CLAUDE.md
 !/*.bat
 !/ghidra_scripts/
@@ -45,3 +46,8 @@
 !/loader/run_loader.bat
 !/loader/rbench.bat
 !/loader/bruteforce.ico
+
+# HD replacement movies (Nov 28): the downloaded upscaler, work files and output (made from the game: never committed)
+/tools/realesrgan/
+/tools/hdwork/
+/loader/hdmovies/

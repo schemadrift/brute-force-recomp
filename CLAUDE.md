@@ -216,7 +216,44 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   GPU 15-64% while bfview jumps from ~28% busy at 870 draws to ~96% at 1,540 - a cliff, so the driver blocks once a frame holds
   that many small draws. Next idea: fewer GL draw calls (merge consecutive draws sharing program/state/buffers, or multi-draw).
   Automatic probe groups (by replay time, > 2.5 ms) stay in but rarely trigger; probe stats in the perf_profile.txt line.
-  The infinite special energy switch (infinitespecial.txt) is back at the user's request.
+  MISSED SHOTS (Nov 23, fixed, user: "hitting now"): during a special with no real lock, aim_fix's special path scanned the type-16
+  targeting object for "the locked character" and took the first character field - the player's own squad-mate (log: target 5.4 m,
+  36 degrees off). Now the special path runs only with a real lock (lock_target() / locked_now(), or one within 1 s); otherwise the
+  normal crosshair aim. Correction (that also cut FLINT's lock aim, which found her locked enemy by that scan): the scan is back but
+  accepts only characters the game offered as lock-on candidates (g_cand, i.e. enemies; nolockscan.txt / lockscanall.txt), no target
+  -> the game's aim (Flint hits through it; specialcrosshair.txt = crosshair); the real-lock-only gate is opt-in (realspecialaim.txt).
+  FRAME CAP: it lived only in mouse_apply, which the game sometimes does not call (game ran 86-150 frames/s). Now ONLY in cam_after
+  (player camera, once per frame in every state) as a time limit, frame_limit(): one frame per 16.67 ms, a late frame never waits, Sleep(0)
+  only. Mistakes on the way: a vblank wait halved busy scenes; Sleep(1) slept 15.6 ms; caps in both hooks waited twice (game 42-44).
+  vblankcap.txt = vblank wait; nofpscap.txt / nocapbackup.txt = off; [cap] log line every 5 s.
+  FLINT FOLLOW-UP SHOTS (Nov 28, fixed, user: "hitting now"): aim_fix runs once per burst; the burst's later shots only pass the hit ray
+  (bray_wrap / bray2_wrap), which steered them at g_zT captured for the first shot - moving enemies had left it (log [lockray]: follow-ups
+  hit scenery 20-58 m away). zt_refresh() re-aims each steered ray at the locked character's current body_center (g_zT_char, up to 1 s,
+  while alive; not when scoped). stalelock.txt = old. A/B against the Nov 21 code (git 96519ba input.c) missed the same way, so it was
+  not caused by the Nov 23 changes. Special-shot log lines ([specialshot], [lockshot], [lockray]) now go up to 3,000 per run.
+  HD MOVIES (Nov 28, user: "looks good"): all 40 Bink movies are 640x480 (the mission-start "flyover" M05_CS1 is one: a frame capture
+  showed no GPU draws). tools\hdmovies.py: ffmpeg decode -> Real-ESRGAN x4 (toolsealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
+  0.2 s/frame) -> 50/50 average (the user's pick: x4plus alone sharpens the source's stair-steps) -> 1920x1440 -> h264_nvenc ->
+  loader\hdmovies\<name>.mp4 (git-ignored, never distributed; resumable; ~21 min and 25 MB for M05_CS1, ~31 h for all 59,903 frames).
+  Playback: kernel2.c puts each opened .bik's name in RING pad[109..119] and bumps pad[108]; bfgl.c hd_movie_frame (from present_memory)
+  runs a worker thread (Media Foundation loaded at run time, NV12 into 4 slots), the viewer uploads Y/UV and converts on the GPU. Clock =
+  first new picture of the game's movie, minus the sound's latency (shared ring fill + 80 ms output + 30 ms; hdavsync.txt ms adds).
+  A warm-up thread decodes one frame at boot (the first open took ~2 s). Lessons: decoding on the viewer thread stalled the game (choppy,
+  no sound); the "movie stopped" gap must be measured from the end of a call; only menu* movies loop. hd_log.txt; nohdmovies.txt = off.
+  Movies still use the bicubic present path (oldmovie.txt = bilinear) when no HD file exists.
+  PROJECTILE HIT MARKERS (Nov 28, user: "working now"): energy weapons fire projectiles (Milestone 7), never the bullet rays. Hits go
+  through Projectile_RecordHit (0x224320, stdcall 6: projectile, physics body; body +0x9C -> {kind 0/1, object}); its 5 call sites go to
+  rhit_wrap. Projectile +0x44 is a handle, NOT the shooter, and no field holds one, so the player's projectiles are tracked: palloc_wrap on
+  ProjectileManager_Alloc (0x2250B0, calls 0x22BAD5 / 0x22BFD3) notes each record, pspawn_wrap on Weapon_SpawnProjectile (0x22BAC0,
+  call 0x22F1F5; args weapon+0xC, bullet data, weapon) keeps it when weapon_owner() is the player. hit_note takes g_hn_shooter.
+  noprojhit.txt = off; [projspawn] / [projhit] log lines.
+  TEX'S SPECIAL (Nov 28, user: "stays down"): (1) lock_mode treated any unknown special as a lock-on one for its first 3 s (longer with no
+  enemies offered), so Tex got no sprint (lock_mode bans it) and the lock handling; now a special counts as lock-on only once the game's
+  targeting object holds a locked character at +0x5D0 (oldlocklearn.txt = old). (2) The sprint pose is off during a special: active =
+  energy below its 4 s maximum (sampled every 62 ms in cam_build) or special_steady; the drop-based check flickered between Tex's drain
+  steps and the right hand kept rising. Sprint speed stays. sprintposespecial.txt = pose during specials.
+  Infinite special energy was brought back and removed again the same day at the user's request: refilling during a special kept it
+  on for ever (shots went to the special's lock / the game's aim, half missed); refilling only after it ended still left specials missing.
   Batching survey (perf_profile.txt "batch:" line, batch_regs.txt = most-changed registers): the registers changed between draws are
   mostly NOT state - 0x0B80-0x0BA8 (constant upload window), 0x1800 (indices), 0x1880/0x18C8 (inline vertex data), 0x1720-0x1744
   (vertex addresses). Ignoring those, ~26-32% of indexed draws differ from the previous one only in constants/indices ("clean") and

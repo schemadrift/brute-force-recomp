@@ -458,7 +458,18 @@ static float g_projB[2][16]; static volatile u32 g_proj_t, g_proj_i;   /* (defin
 static int inv4(const float *m, float *o);
 u8 *g_cover_block_tg; u32 g_cover_block_until; float g_cover_frac;   /* the lock's cover test: a target more than 45% covered is let go for 1 s */
 int g_aim_part;   /* which part of a locked target the shot aims at (0 chest, 1 head, 2 hips, 3 left, 4 right) */
-float g_zT[3], g_zM0[3]; u32 g_zT_t; float *g_zsd;   /* + the gun's position and the weapon's stored-direction slot (the trail) */   /* zoomed shot: the point the trail ends at (the hit ray is steered there, bray_wrap) */
+float g_zT[3], g_zM0[3]; u32 g_zT_t; float *g_zsd;
+/* Nov 28: the target of the last locked shot. aim_fix runs once per burst; the burst's later shots only pass through the hit ray (bray_wrap /
+   bray2_wrap), which steered them at the point captured for the first shot - a moving enemy had left it (follow-ups hit the scenery 20-58 m
+   away). Now each steered ray re-aims at this character's body centre as it is now, for up to 1 s, while it lives. stalelock.txt = old way. */
+u8 *g_zT_char; u32 g_zT_char_t;
+static int char_is(u8 *q);
+static int zt_refresh(void) {   /* returns 1 if a locked burst is live (g_zT updated to the target's current body centre) */
+    extern float g_zT[3]; extern u32 g_zT_t; u32 now = GetTickCount();
+    if (!g_zT_char || !g_zT_char_t || now - g_zT_char_t > 1000 || fattr_cached("stalelock.txt") != 0xFFFFFFFF) return 0;
+    u8 *t = g_zT_char; if (!char_is(t) || !readable(t + 0x54, 4) || !(*(float *)(t + 0x54) > 0.0f)) { g_zT_char = 0; return 0; }
+    int body_center(u8 *, float *); float B[3]; if (!body_center(t, B)) return 0;
+    for (int k = 0; k < 3; k++) g_zT[k] = B[k]; g_zT_t = now | 1; return 1; }   /* + the gun's position and the weapon's stored-direction slot (the trail) */   /* zoomed shot: the point the trail ends at (the hit ray is steered there, bray_wrap) */
 float g_lockcam_yaw, g_lockcam_pitch; int g_lockcam_on;   /* the lock camera's direction (cam_build), which Flint follows (mouse_apply) */
 static float g_turn_sgn = 1.0f; static float g_cam_yaw, g_yaw_off; static int g_yaw_act, g_yaw_own;   /* g_yaw_own: zoomed - the camera's yaw is g_cam_yaw (Flint twitched during the game's zoom animation) */   /* g_yaw_off: zoom - the camera's yaw relative to Flint's (eased; Flint is not turned) */   /* zoom: our camera's own yaw while it eases (cam_build) */
 static float g_sc_off[3] = {0.0f, 0.444f, -0.485f}, g_sc_E[3], g_sc_D[3], g_sc_dp, g_sc_yaw, g_hip_E[3], g_hip_F[3]; static float g_game_F[3], g_zmouse, g_zyaw0;   /* zoom: the mouse's turn while zoomed in (turn-queue units), Flint's yaw at zoom-in */ static int g_sc_have, g_sc_phase; static u32 g_zoom_t, g_sc_t0, g_sc_t1;
@@ -489,15 +500,26 @@ static void target_swipe(int dir, u8 *cur) {   /* dir +1 = right on screen */
         float sd = (v[0] * g_cr[0] + v[1] * g_cr[1] + v[2] * g_cr[2]) / f, d = (sd - (have0 ? s0 : 0.0f)) * (float)dir; if (d > 0.01f && d < bd) { bd = d; best = q; } }
     { static u32 nl; if (nl++ < 40) { out("  [swipe] "); out(dir > 0 ? "right" : "left"); out(" from "); hex((u32)cur); out(" to "); hex((u32)best); out("\r\n"); } }
     if (best) g_forced = best; }
+/* frame cap state (Nov 23): shared by mouse_apply and the backup in cam_after. The game ran 86-150 frames/s in some sessions (shots missed:
+   the aim's depth came from an older shown frame) - mouse_apply, where the cap lived, apparently does not run in every state. */
+static u32 g_cap_lastvb, g_cap_ma_t, g_cap_ma_n, g_cap_cam_n, g_cap_bk_n;
+/* Nov 23: a time limit, not a wait for the next refresh. Waiting for the next vblank made any frame longer than one refresh wait for the
+   one after (heavy scenes fell toward 30 - "frames went back to shit"). Now: at most one game frame per 16.67 ms on average; a late
+   frame never waits, and the schedule catches up instead of halving. vblankcap.txt = the old wait for the next refresh. */
+static void frame_limit(void) {
+    IMP void WINAPI Sleep(DWORD); static s64 next, qf; s64 now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
+    if (fattr_cached("vblankcap.txt") != 0xFFFFFFFF) { extern u32 g_vblanks; static u32 lv; u32 t0 = GetTickCount(); while (*(volatile u32 *)&g_vblanks == lv && GetTickCount() - t0 < 20) Sleep(0); lv = *(volatile u32 *)&g_vblanks; return; }
+    s64 T = qf * 1000 / 60000;   /* 16.67 ms */
+    if (next && now < next) { while (now < next) { Sleep(0); QueryPerformanceCounter(&now); } }   /* Sleep(0) only: Sleep(1) slept a whole 15.6 ms tick here (game held at ~42) */
+    next = (next && now - next < T) ? next + T : now + T; }
 void mouse_apply(u8 *c) {
     {   /* frame cap (Nov 21): after the speed fixes the game ran ~170 frames/s against a 60 Hz screen; each shown frame was the newest
            of ~3 unevenly spaced ones (choppy aiming) and the viewer fell behind. As on the Xbox: one game frame per screen refresh (the
            vblank counter follows the monitor), at most 20 ms of waiting. nofpscap.txt = uncapped */
-        extern u32 g_vblanks; static u32 lastvb; IMP void WINAPI Sleep(DWORD);
-        if (fattr_cached("nofpscap.txt") == 0xFFFFFFFF) { u32 t0 = GetTickCount(); while (*(volatile u32 *)&g_vblanks == lastvb && GetTickCount() - t0 < 20) Sleep(0); }
-        lastvb = *(volatile u32 *)&g_vblanks; }
+        /* (the cap itself is in cam_after now: it runs once per frame in every state; with both hooks some frames waited twice) */
+        g_cap_ma_t = GetTickCount() | 1; g_cap_ma_n++; }
     g_input_tid = GetCurrentThreadId(); (void)scoped();   /* every frame: the viewer samples depth under the right crosshair */
-    if (readable(c + 0x490, 4) && *(float *)(c + 0x490) < 60.0f && fattr_cached("infinitespecial.txt") != 0xFFFFFFFF) *(float *)(c + 0x490) = 100.0f;   /* infinite special energy (back Nov 23 at the user's request): refilled below 60 (it still drains: special_on sees the drop) */
+    if (readable(c + 0x490, 4) && *(float *)(c + 0x490) < 60.0f && fattr_cached("infinitespecial.txt") != 0xFFFFFFFF) *(float *)(c + 0x490) = 100.0f;   /* TEST (Nov 28, user): infinite special energy, refilled below 60 */
     g_ctl_tick = GetTickCount(); (void)pose_update;   /* Milestone 93: the RUN/DASH switch is off (DASH is already the run of these characters; switching fought the game's own requests and froze the animation) */
     int view_mouse(s32 *, s32 *); s32 mx, my; view_mouse(&mx, &my); mx += g_fake_dx; my += g_fake_dy;
     static s32 lx, ly, init; static s64 lt, qf; s64 now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
@@ -598,7 +620,14 @@ void mouse_apply(u8 *c) {
         float st = dt * 6.0f; if (st > 1) st = 1; static u32 nogunup = 2; if (nogunup == 2) nogunup = fattr_cached("gunup.txt") == 0xFFFFFFFF;   /* opt-in: the run animation ignores the aim pitch, so this did not raise the gun */
         g_sprint_t += ((g_sprinting && !nogunup ? 1.0f : 0.0f) - g_sprint_t) * st;
         { extern float g_pose_t, g_held_base; int heavy = g_held_base > 0.68f;   /* measured: minigun 0.78-0.81 m, Regen 0.39-0.59 m (picked mid-switch) */   /* Milestone 97: a heavy gun carried low (the RVG-50 minigun) keeps the game's own run animation (user) */
-          int sp = g_sprinting && !heavy; float pt = dt * (sp ? 8.0f : 25.0f); if (pt > 1) pt = 1; g_pose_t += ((sp ? 1.0f : 0.0f) - g_pose_t) * pt; if (!sp && g_pose_t < 0.02f) g_pose_t = 0; }   /* eases in over ~0.3 s, out over ~0.1 s */
+          int sp_ = 0; {   /* Nov 28: special active = the energy (player +0x490) is below its highest value of the last 4 s. Tex's special drains in steps
+                              with a little refill between them, so the drop-based special_steady flickered off between steps and the pose eased back in
+                              (his right hand kept trying to rise). Sampled every frame here. */
+              static float es[64]; static u32 et[64], ei, elast; u8 *pc = (u8 *)g_player_char; u32 nw = GetTickCount();
+              if (pc && readable(pc + 0x490, 4)) { float e = *(float *)(pc + 0x490); if (nw - elast >= 62) { elast = nw; es[ei & 63] = e; et[ei & 63] = nw; ei++; }   /* 64 x 62 ms = 4 s */
+                  float mx = e; for (int k = 0; k < 64; k++) if (et[k] && nw - et[k] < 4000 && es[k] > mx) mx = es[k]; sp_ = e < mx - 0.3f; } }
+          int sp = g_sprinting && !heavy && ((!sp_ && !special_steady()) || fattr_cached("sprintposespecial.txt") != 0xFFFFFFFF);   /* Nov 28 (user): no sprint pose during a special - it fought Tex's own gun-raising special animation; sprint speed unchanged */
+          float pt = dt * (sp ? 8.0f : 25.0f); if (pt > 1) pt = 1; g_pose_t += ((sp ? 1.0f : 0.0f) - g_pose_t) * pt; if (!sp && g_pose_t < 0.02f) g_pose_t = 0; }   /* eases in over ~0.3 s, out over ~0.1 s */
         float p = g_view_pitch * (1.0f - g_sprint_t) + 0.96f * g_sprint_t;   /* through Character_SetAimPitch (stdcall: character, pitch; clamps, updates the aim matrix) */
         if (p != *(float *)(c + 0x5F4)) { ((float (__stdcall *)(void *, float))0x11E7C0)(c, p); __asm__ volatile("fstp %%st(0)" ::: "memory"); } }
     {   /* Milestone 95: the body turns with the camera. The character transform (vfunc +0x40: 3x3 rotation, position +0x24) is
@@ -668,6 +697,12 @@ static int lock_mode(void) { u32 now = GetTickCount(); if (fattr_cached("noflint
     if (!(special_hold() && g_t16 && now - g_t16 < 1500)) return 0;
     u8 *pc = (u8 *)g_player_char; u32 a = pc && readable(pc + 0xC, 4) ? *(u32 *)(pc + 0xC) : 0; if (!a) return 0;
     if (arch_in(g_arch_lock, a)) return 1; if (arch_in(g_arch_no, a)) return 0;
+    if (fattr_cached("oldlocklearn.txt") == 0xFFFFFFFF) {   /* Nov 28: an unknown special counts as a lock-on one only once the game really locks a character (the
+        targeting object's +0x5D0). Counting it as one for its first 3 s (and while no enemies were offered) took Tex's special for a lock: no sprint,
+        the lock's arm and camera handling. oldlocklearn.txt = that old way. */
+        u8 *r = (u8 *)g_rt; if (r && readable(r + 0x5D0, 4)) { u8 *q = *(u8 **)(r + 0x5D0); if (q && q != pc && readable(q, 0x10)) { u8 *k = *(u8 **)(q + 0xC);
+            if (k && readable(k, 8) && *(u32 *)(k + 4) == 3) { arch_add(g_arch_lock, a); out("  [special] this character's special locks on (game lock seen)\r\n"); return 1; } } }
+        return 0; }
     static u32 ua, ut, uc; if (ua != a || now - ut > 6000) { ua = a; ut = now; uc = g_cand_seen; }   /* unknown: a lock-on special for its first 3 s; no lock by then = not one */
     if (now - ut > 3000 && g_cand_seen - uc < 30) { ut = now - 2000; uc = g_cand_seen; }   /* no enemies offered yet: keep waiting */
     if (now - ut > 3000) { arch_add(g_arch_no, a); out("  [special] this character's special does not lock on: no lock-on handling\r\n"); return 0; } return 1; }   /* a lock-on special: other characters' specials
@@ -1012,7 +1047,14 @@ __attribute__((naked)) static void node_get_stub(void) { __asm__ volatile(
 int cam_skip(u8 *cam);
 u8 *g_cam_obj;   /* the player's camera object (for the field-of-view probe) */
 void cam_after(u8 *cam) {
-    if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) g_cam_obj = cam;
+    if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { g_cam_obj = cam;
+        /* frame cap (Nov 23): the player camera's update runs once per game frame in every state (mouse_apply, the old place, sometimes
+           not at all - the game then ran 86-150 frames/s and shots missed). frame_limit: at most one frame per 16.67 ms, never halving.
+           nofpscap.txt / nocapbackup.txt = off. [cap] log line every 5 s: calls/s of each hook. */
+        u32 now = GetTickCount(); g_cap_cam_n++;
+        if (fattr_cached("nofpscap.txt") == 0xFFFFFFFF && fattr_cached("nocapbackup.txt") == 0xFFFFFFFF) {
+            frame_limit(); g_cap_bk_n++; }
+        { static u32 tl; if (!tl) tl = now; if (now - tl >= 5000) { u32 s = (now - tl) / 1000; out("  [cap] mouse_apply/s "); dec(g_cap_ma_n / s); out(" player camera/s "); dec(g_cap_cam_n / s); out(" backup waits/s "); dec(g_cap_bk_n / s); out("\r\n"); g_cap_ma_n = g_cap_cam_n = g_cap_bk_n = 0; tl = now; } } }
     {   static u32 done; if (!done && fattr_cached("cullfind.txt") != 0xFFFFFFFF) { done = 1; u32 *vt = *(u32 **)(cam + 0x48); DWORD op;
             IMP BOOL WINAPI VirtualProtect(void *, u32, DWORD, DWORD *); VirtualProtect(&vt[5], 4, 0x40, &op); g_node_get_orig = vt[5]; vt[5] = (u32)node_get_stub; out("  [nodeget] wrapped vtable "); hex((u32)vt); out("\r\n"); } }
     {   /* follow-camera lag probe (camlag.txt): angle between the game's camera (node, before we rebuild it) and the
@@ -1378,11 +1420,18 @@ void aim_fix(u8 *w, float *pos, float *dir) {
             out("  [curweapon] fired "); hex((u32)w); out(", character fields holding it:"); for (u32 i = 0; i < nc; i++) { out(" +"); hex(cand[i]); } out("\r\n"); } }
     static u32 camtest = 2; if (camtest == 2) camtest = fattr_cached("camtest.txt") != 0xFFFFFFFF;
     if (!g_mouse_on && !camtest) return;
-    static u32 off, tl; { u32 t = GetTickCount(); if (t - tl > 1000) { tl = t; off = fattr_cached("noaimfix.txt") != 0xFFFFFFFF; } } { int sp = lock_mode(), lk = locked_now(); static u32 ns; if (sp && ns++ < 60) { out("  [specialshot] lock "); dec(lk); out(lk ? " -> the game aims" : " -> crosshair aim"); out("\r\n"); }
+    static u32 off, tl; { u32 t = GetTickCount(); if (t - tl > 1000) { tl = t; off = fattr_cached("noaimfix.txt") != 0xFFFFFFFF; } } { int sp = lock_mode(), lk = locked_now(); static u32 ns; if (sp && ns++ < 3000) { out("  [specialshot] lock "); dec(lk); out(lk ? " -> the game aims" : " -> crosshair aim"); out("\r\n"); }
       if (off) return;
+      /* Nov 23: the special shot path only with a REAL lock (the game's locked character, or one within the last second). In a special
+         without one it searched the targeting object for any character and found the player's own squad-mate (shots steered 36 degrees
+         off at a teammate 5 m away: "missing half my shots"); now such shots use the crosshair aim below. oldspecialaim.txt = old way. */
+      if (sp && fattr_cached("realspecialaim.txt") != 0xFFFFFFFF) {   /* OPT-IN since the squad-mate fix below: it also cut Flint's lock-on aim */ u8 *lock_target(void); static u32 real_t; u32 nw0 = GetTickCount();
+          if (lock_target() || locked_now()) real_t = nw0 | 1;
+          if (!real_t || nw0 - real_t > 1000) sp = 0; }
       /* (zoomed in: re-aimed at the screen centre, the scope's crosshair - see g_scoped) */
       if (sp) {   /* during a special (Flint's auto-lock): aim from the muzzle at the locked character's chest (the game's own aim missed
                      at long range); no locked character: the game aims. nolockaim.txt = always the game's aim */
+          int aimed = 0;   /* no target found -> the game's aim (Flint's special hits through it; crosshair aim made her miss). specialcrosshair.txt = crosshair aim */
           u8 *t = 0; u32 ty = 0;   /* the target the game has locked (targeting object +0x5D0) first: the last character the lock-on check saw changed
                                       between nearby enemies every frame (shots jumped between them) */
           { u8 *lock_target(void); u8 *q = lock_target(); if (q) { t = q; ty = 3; } }
@@ -1390,15 +1439,16 @@ void aim_fix(u8 *w, float *pos, float *dir) {
           if (ty != 3) { u8 *r2 = (u8 *)g_rt; u32 ty2 = 0; if (r2 && readable(r2, 0x10)) { u8 *k = *(u8 **)(r2 + 0xC); if (k && readable(k, 8)) ty2 = *(u32 *)(k + 4); }
               { static u32 nr; if (nr++ < 40) { out("  [lockshot] reticle object "); hex((u32)r2); out(" type "); dec(ty2); out("\r\n"); } }
               if (ty2 == 3) { t = r2; ty = 3; }   /* the reticle's object (aim_reticle_keep) when it is a character */
-              else if (ty2 == 16 && readable(r2, 0x800)) {   /* the targeting object (type 16): the locked character is one of its fields */
+              else if (ty2 == 16 && readable(r2, 0x800) && fattr_cached("nolockscan.txt") == 0xFFFFFFFF) {   /* the targeting object (type 16): the locked character is one of its fields. Nov 23: only characters the game offered as lock-on candidates (enemies) - the first character field was the player's squad-mate */
                   for (u32 o = 0; o < 0x800; o += 4) { u8 *q = *(u8 **)(r2 + o); if (!char_is(q)) continue;
+                      { int isc = 0; u32 nc = GetTickCount(); for (int ci = 0; ci < 16; ci++) if (g_cand[ci] == q && nc - g_cand_t[ci] < 4000) isc = 1; if (!isc && fattr_cached("lockscanall.txt") == 0xFFFFFFFF) continue; }
                       u8 *k = *(u8 **)(q + 0xC); if (!k || !readable(k, 8) || *(u32 *)(k + 4) != 3) continue;
                       { static u32 nf; if (nf++ < 20) { out("  [lockshot] targeting object +"); hex(o); out(" -> character "); hex((u32)q); out("\r\n"); } }
                       t = q; ty = 3; break; } } }
           {   /* a shot in a gap of the lock (before it catches, or when it drops for a moment) goes at the last locked character, up to 1 s */
               static u8 *lt9; static u32 lt9_t; u32 n9 = GetTickCount(); if (ty == 3 && char_is(t)) { lt9 = t; lt9_t = n9; } else if (lt9 && n9 - lt9_t < 1000 && char_is(lt9)) { t = lt9; ty = 3; } }
-          { static u32 nq; if (nq++ < 40) { out("  [lockshot] locked "); dec(locked_now()); out(" target "); hex((u32)t); out(" type "); dec(ty); out("\r\n"); } }
-          if (ty == 3 && char_is(t) && fattr_cached("nolockaim.txt") == 0xFFFFFFFF) {
+          { static u32 nq; if (nq++ < 3000) { out("  [lockshot] locked "); dec(locked_now()); out(" target "); hex((u32)t); out(" type "); dec(ty); out("\r\n"); } }
+          if (ty == 3 && char_is(t) && fattr_cached("nolockaim.txt") == 0xFFFFFFFF) { aimed = 1;
               float *x = ((float *(__thiscall *)(void *))(*(u32 **)t)[0x40 / 4])(t); extern int g_aim_part; static const float ap[5][2] = {{0.25f, 0.0f}, {0.75f, 0.0f}, {0.0f, 0.0f}, {0.35f, -0.3f}, {0.35f, 0.3f}};   /* chest, head, hips, left, right */
               float sxp = -(x[11] - pos[2]), szp = x[9] - pos[0], slp = sqrt_(sxp * sxp + szp * szp); if (slp > 1e-3f) { sxp /= slp; szp /= slp; }
               float T[3] = {x[9] + sxp * ap[g_aim_part][1], x[10] + ap[g_aim_part][0], x[11] + szp * ap[g_aim_part][1]};   /* the character's position is at the hips (0.7 m below the muzzle): +0.35 = chest (+1.1 went over the head) */
@@ -1410,10 +1460,10 @@ void aim_fix(u8 *w, float *pos, float *dir) {
                          already points at the target (within ~6 degrees) the shot keeps that direction, at the target's distance */
                       float cs = (od[0] * v[0] + od[1] * v[1] + od[2] * v[2]) / l; if (cs > 0.9945f && fattr_cached("fixedaimheight.txt") == 0xFFFFFFFF) { for (int k2 = 0; k2 < 3; k2++) { v[k2] = od[k2] * l; T[k2] = pos[k2] + v[k2]; } } }
                   for (int k2 = 0; k2 < 3; k2++) dir[k2] = v[k2] / l;
-                  { extern float g_zT[3], g_zM0[3]; extern u32 g_zT_t; extern float *g_zsd; for (int k2 = 0; k2 < 3; k2++) { g_zT[k2] = T[k2]; g_zM0[k2] = pos[k2]; } g_zT_t = GetTickCount() | 1;   /* the hit ray (bray_wrap) is steered at the chest too */
+                  { extern float g_zT[3], g_zM0[3]; extern u32 g_zT_t; extern float *g_zsd; for (int k2 = 0; k2 < 3; k2++) { g_zT[k2] = T[k2]; g_zM0[k2] = pos[k2]; } g_zT_t = GetTickCount() | 1; { extern u8 *g_zT_char; extern u32 g_zT_char_t; g_zT_char = t; g_zT_char_t = g_zT_t; }   /* the hit ray (bray_wrap) is steered at the chest too */
                     g_zsd = 0; for (int ix = 0; ix < 4; ix++) { float *sd = (float *)(w + 0x25C + ix * 12); if (readable(sd, 12) && sd[0] == od[0] && sd[1] == od[1] && sd[2] == od[2]) { g_zsd = sd; break; } } }
                   for (int ix = 0; ix < 4; ix++) { float *sd = (float *)(w + 0x25C + ix * 12); if (readable(sd, 12) && sd[0] == od[0] && sd[1] == od[1] && sd[2] == od[2]) { sd[0] = dir[0]; sd[1] = dir[1]; sd[2] = dir[2]; break; } } } }
-          return; } }
+          if (aimed || fattr_cached("specialcrosshair.txt") == 0xFFFFFFFF) return; } }
     if (scoped() && !special_steady() && fattr_cached("gamescope.txt") != 0xFFFFFFFF) return;
     if (scoped() && !lock_mode() && fattr_cached("scopedepthaim.txt") == 0xFFFFFFFF) {   /* zoomed (our camera): the bullet starts on the
             crosshair's own line beside the gun and flies along it - exact at any distance, no depth reading (aiming at the depth point
@@ -2291,7 +2341,7 @@ static u32 (__stdcall *g_bray)(u32, u32, u32, u32, u32, u32) = (u32 (__stdcall *
 u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
     {   /* the hit ray starts near Flint and points along her facing, not along the aim the loader chose: for a zoomed shot or a special's
            locked shot (g_zT set by aim_fix within 0.2 s) it is steered at that point. Only a ray starting within 3 m of Flint (the player's) */
-        extern float g_zT[3]; extern u32 g_zT_t;
+        extern float g_zT[3]; extern u32 g_zT_t; if (!scoped()) zt_refresh();   /* (zoomed shots keep their crosshair point) */
         if (g_zT_t && GetTickCount() - g_zT_t < 200 && g_player_char && a2 > 0x10000 && a3 > 0x10000 && readable((void *)a2, 12) && readable((void *)a3, 12)) {
             u8 *pc = (u8 *)g_player_char; float *pp = ((float *(__thiscall *)(void *))(*(u32 **)pc)[0x40 / 4])(pc) + 9;
             float *o = (float *)a2, *d = (float *)a3, e[3] = {o[0] - pp[0], o[1] - pp[1], o[2] - pp[2]};
@@ -2308,7 +2358,7 @@ u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
         the target (head, hips, left, right; kept while it hits). Retrying within one shot crashed the game (the target hit twice) */
         extern int g_aim_part; u8 *lock_target(void); u8 *tg = lock_target(); u32 h0 = *(u32 *)(a4 + 0x44);
         (void)tg; (void)h0; g_aim_part = 0; }   /* (off: aiming at the head after a miss went over shorter enemies) */
-    if (steered_ && lock_mode()) { static u32 nl; if (nl++ < 60) { u32 hit = (a4 > 0x10000 && readable((void *)(a4 + 0x44), 4)) ? *(u32 *)(a4 + 0x44) : 0; u8 *lock_target(void);
+    if (steered_ && lock_mode()) { static u32 nl; if (nl++ < 3000) { u32 hit = (a4 > 0x10000 && readable((void *)(a4 + 0x44), 4)) ? *(u32 *)(a4 + 0x44) : 0; u8 *lock_target(void);
         out("  [lockray] hit "); hex(hit); out(hit && hit == (u32)lock_target() ? " = the target" : hit ? " (something else)" : " (nothing)"); out(" range left x10 "); if (a5 > 0x10000 && readable((void *)a5, 4)) dec((u32)(*(float *)a5 * 10)); out("\r\n"); } }
     {   /* zoomed: the trail (drawn after this from the weapon's stored direction) from the gun to where the hit ray ended (range left in *a5) */
         extern float g_zM0[3]; extern float *g_zsd; extern u32 g_zT_t;
@@ -2326,10 +2376,40 @@ u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
    found there afterwards is a hit of this shot. */
 static u32 (__stdcall *g_bray2)(u32, u32, u32, u32, u32, u32, u32) = (u32 (__stdcall *)(u32, u32, u32, u32, u32, u32, u32))0x230400;
 static void hit_note(u8 *w, u32 hit, u32 path);
+/* Nov 28: hit markers for projectile weapons (energy weapons: slow visible bolts). They never pass the bullet rays above; their hits go
+   through Projectile_RecordHit (0x224320, stdcall 6: projectile, physics body, ...; returns al != 0 when recorded). Body +0x9C -> a
+   holder {kind, object}; kinds 0 / 1 hold a game object. The shooter is projectile +0x44 (a character, or a weapon: both handled).
+   Five call sites are redirected here at start. noprojhit.txt = off. */
+static u8 *g_hn_shooter;
+/* Nov 28, second step: projectile +0x44 is a handle, not the shooter, and no field holds it. So the player's projectiles are tracked:
+   ProjectileManager_Alloc (0x2250B0, stdcall 1, called at 0x22BAD5 / 0x22BFD3) notes each new record (and drops it from the list: records are
+   reused), Weapon_SpawnProjectile (0x22BAC0, stdcall: weapon +0xC, bullet data, weapon; called at 0x22F1F5) adds it when the weapon's owner
+   is the player (the spawn code's own chain: [w+0x1B0] -> +8 -> +0x1D4, else +0x10 -> +0xB0). */
+static u32 g_myproj[64], g_myproj_i, g_last_alloc;
+static u32 (__stdcall *g_palloc)(u32) = (u32 (__stdcall *)(u32))0x2250B0;
+u32 __stdcall palloc_wrap(u32 a) { u32 p = g_palloc(a); if (p) for (int k = 0; k < 64; k++) if (g_myproj[k] == p) g_myproj[k] = 0; g_last_alloc = p; return p; }
+static u32 weapon_owner(u32 w) { if (w < 0x10000 || !readable((void *)(w + 0x1B0), 4)) return 0; u32 a = *(u32 *)(w + 0x1B0); if (a < 0x10000 || !readable((void *)a, 0x14)) return 0;
+    u32 b = *(u32 *)(a + 8); if (b > 0x10000 && readable((void *)(b + 0x1D4), 4)) return *(u32 *)(b + 0x1D4);
+    u32 d = *(u32 *)(a + 0x10); if (d > 0x10000 && readable((void *)(d + 0xB0), 4)) return *(u32 *)(d + 0xB0); return 0; }
+static u32 (__stdcall *g_pspawn)(u32, u32, u32) = (u32 (__stdcall *)(u32, u32, u32))0x22BAC0;
+u32 __stdcall pspawn_wrap(u32 a1, u32 a2, u32 a3) { g_last_alloc = 0; u32 r = g_pspawn(a1, a2, a3);
+    if (g_last_alloc && g_player_char && weapon_owner(a3) == (u32)g_player_char) { g_myproj[g_myproj_i++ & 63] = g_last_alloc;
+        static u32 nl; if (nl++ < 10) { out("  [projspawn] player projectile "); hex(g_last_alloc); out("\r\n"); } }
+    return r; }
+static u32 (__stdcall *g_rhit)(u32, u32, u32, u32, u32, u32) = (u32 (__stdcall *)(u32, u32, u32, u32, u32, u32))0x224320;
+u32 __stdcall rhit_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
+    u32 r = g_rhit(a0, a1, a2, a3, a4, a5);
+    if ((r & 0xFF) && fattr_cached("noprojhit.txt") == 0xFFFFFFFF && a0 > 0x10000 && a1 > 0x10000 && readable((void *)(a0 + 0x44), 4) && readable((void *)(a1 + 0x9C), 4)) {
+        u32 *hd = *(u32 **)(a1 + 0x9C); u32 obj = 0; if (hd && readable(hd, 8) && (hd[0] == 0 || hd[0] == 1)) obj = hd[1];
+        u32 sh = *(u32 *)(a0 + 0x44);
+        { static u32 nl; if (nl++ < 30) { out("  [projhit] shooter "); hex(sh); out(sh == (u32)g_player_char ? " (player)" : ""); out(" object "); hex(obj); out("\r\n"); } }
+        int mine = sh == (u32)g_player_char; for (int k = 0; k < 64 && !mine; k++) if (g_myproj[k] == a0) mine = 1;
+        if (obj && mine) { g_hn_shooter = (u8 *)g_player_char; hit_note(0, obj, 3); g_hn_shooter = 0; } }
+    return r; }
 u32 __stdcall bray2_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6) {
     {   /* the pass-through bullet path (Flint's rifle?) gets the same steering as bray_wrap: origin a2, direction a3 - only when they look
            like that (a unit direction, an origin within 3 m of the player) and right after a steered shot */
-        extern float g_zT[3]; extern u32 g_zT_t; static u32 nl;
+        extern float g_zT[3]; extern u32 g_zT_t; static u32 nl; if (!scoped()) zt_refresh();
         if (g_zT_t && GetTickCount() - g_zT_t < 200 && g_player_char && a2 > 0x10000 && a3 > 0x10000 && readable((void *)a2, 12) && readable((void *)a3, 12)) {
             u8 *pc = (u8 *)g_player_char; float *pp = ((float *(__thiscall *)(void *))(*(u32 **)pc)[0x40 / 4])(pc) + 9;
             float *o = (float *)a2, *d = (float *)a3, e[3] = {o[0] - pp[0], o[1] - pp[1], o[2] - pp[2]}, dl = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -2348,9 +2428,10 @@ static void hit_note(u8 *w, u32 hit, u32 path) {
     /* (game objects live at 0x80000000 and up: only readable() decides, no user-space range test) */
     if (!g_player_char || hit == (u32)g_player_char || hit < 0x10000 || !readable((void *)(hit + 0xC), 4)) return;
     {   u32 t = *(u32 *)(hit + 0xC); if (t < 0x10000 || !readable((void *)(t + 4), 4) || *(u32 *)(t + 4) != 3) return; }   /* a character ([[obj +0xC] +4] == 3, as the player) */
-    u8 *shooter = 0;
+    u8 *shooter = g_hn_shooter; if (shooter) goto shooter_known;   /* Nov 28: projectiles carry their shooter themselves */
     u32 a = w && readable(w + 0x1B0, 4) ? *(u32 *)(w + 0x1B0) : 0;
     if (a > 0x10000 && a < 0x7FFE0000u && readable((void *)(a + 8), 4)) { u32 b = *(u32 *)(a + 8); if (b > 0x10000 && b < 0x7FFE0000u && readable((void *)(b + 0x1D4), 4)) shooter = *(u8 **)(b + 0x1D4); }
+    shooter_known:
     if (shooter != (u8 *)g_player_char) return;
     {   /* a dead body is still a character: its health (character +0x54, a float; 20.5 -> 0 over five rifle hits in the probe) must
            be above 0. The killing shot still counts: the last health seen per character is kept, and a hit that took it from above
@@ -2407,6 +2488,13 @@ void input_patch(void) {
            wcflushtrap.txt = the original */
         u8 *p = (u8 *)0x372180; if (p[0] == 0xA1 && *(u32 *)(p + 1) == 0x37DD88 && p[0x2C] == 0xC3 && GetFileAttributesA("wcflushtrap.txt") == 0xFFFFFFFF) {
             p[0] = 0x0F; p[1] = 0xAE; p[2] = 0xF8; p[3] = 0xC3; out("Write-combine flush: no register trap\r\n"); } }
+    {   static const u32 rs[5] = {0x16A8E3, 0x16AA06, 0x224E8A, 0x224FA7, 0x2258B2}; u32 nh = 0;   /* projectile hit markers (Nov 28) */
+        for (int i = 0; i < 5; i++) { u8 *p = (u8 *)rs[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x224320) { *(s32 *)(p + 1) = (s32)((u32)rhit_wrap - (rs[i] + 5)); nh++; } }
+        out("Projectile hit marker hooks: "); dec(nh); out(" of 5\r\n");
+        u32 na = 0; static const u32 as[2] = {0x22BAD5, 0x22BFD3};
+        for (int i = 0; i < 2; i++) { u8 *p = (u8 *)as[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x2250B0) { *(s32 *)(p + 1) = (s32)((u32)palloc_wrap - (as[i] + 5)); na++; } }
+        { u8 *p = (u8 *)0x22F1F5; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x22BAC0) { *(s32 *)(p + 1) = (s32)((u32)pspawn_wrap - (0x22F1F5 + 5)); na += 10; } }
+        out("Projectile owner hooks: "); dec(na); out(" (12 = all)\r\n"); }
     {   u8 *p = (u8 *)0x2309ED; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230040) { *(s32 *)(p + 1) = (s32)((u32)bray_wrap - (0x2309ED + 5)); out("Hit marker hook: on\r\n"); } else out("Hit marker hook: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x2309CB; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230400) { *(s32 *)(p + 1) = (s32)((u32)bray2_wrap - (0x2309CB + 5)); out("Hit marker hook 2: on\r\n"); } else out("Hit marker hook 2: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x231868; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230860) { *(s32 *)(p + 1) = (s32)((u32)hs_stub - (0x231868 + 5)); out("Hitscan aim hook: on\r\n"); } else out("Hitscan aim hook: bytes differ\r\n"); }

@@ -12,6 +12,7 @@ IMP void *WINAPI MapViewOfFile(HANDLE, DWORD, DWORD, DWORD, u32);
 IMP void *WINAPI GetModuleHandleA(const char *);
 IMP void *WINAPI LoadLibraryA(const char *);
 IMP void *WINAPI GetProcAddress(void *, const char *);
+IMP u32 WINAPI GetModuleFileNameA(void *, char *, u32);
 IMP HANDLE WINAPI GetProcessHeap(void);
 IMP void *WINAPI HeapAlloc(HANDLE, DWORD, u32);
 IMP BOOL WINAPI HeapFree(HANDLE, DWORD, void *);
@@ -1901,6 +1902,21 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
             "#version 130\nuniform sampler2D t; uniform vec4 rcp; in vec2 uv; out vec4 o;\n"
             "void main() {\n"
             "  vec2 c = uv; vec3 m = texture(t, c).rgb;\n"
+            /* Nov 28, movies (rcp.z = 2): every Bink movie is 640x480; bilinear stretching to a PC screen looked low-res. Catmull-Rom bicubic
+               (16 taps at texel centres), clamped to the 2x2 nearest texels (no halos), then light contrast-adaptive sharpening (rcp.w) */
+            "  if (rcp.z > 1.5) {\n"
+            "    vec2 ts = 1.0 / rcp.xy, p = c * ts - 0.5, f = fract(p), i = floor(p);\n"
+            "    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
+            "    vec3 s = vec3(0.0), mn = vec3(1.0), mx = vec3(0.0);\n"
+            "    for (int y = 0; y < 4; y++) { float wy = y == 0 ? w0.y : y == 1 ? w1.y : y == 2 ? w2.y : w3.y;\n"
+            "      for (int x = 0; x < 4; x++) { float wx = x == 0 ? w0.x : x == 1 ? w1.x : x == 2 ? w2.x : w3.x;\n"
+            "        vec3 v = texture(t, (i + vec2(float(x), float(y)) - 0.5) * rcp.xy).rgb;   /* texels i-1 .. i+2 (centres at index + 0.5) */ s += v * wx * wy;\n"
+            "        if ((x == 1 || x == 2) && (y == 1 || y == 2)) { mn = min(mn, v); mx = max(mx, v); } } }\n"
+            "    vec3 b = clamp(s, mn, mx);\n"
+            "    float lmn = dot(mn, vec3(0.299, 0.587, 0.114)), lmx = dot(mx, vec3(0.299, 0.587, 0.114));\n"
+            "    float amp = sqrt(clamp(min(lmn, 1.0 - lmx) / max(lmx, 1e-4), 0.0, 1.0));\n"
+            "    vec3 n4 = texture(t, c + vec2(0.0, -rcp.y)).rgb + texture(t, c + vec2(0.0, rcp.y)).rgb + texture(t, c + vec2(-rcp.x, 0.0)).rgb + texture(t, c + vec2(rcp.x, 0.0)).rgb;\n"
+            "    o = vec4(clamp(b + (b - n4 * 0.25) * rcp.w * amp, 0.0, 1.0), 1.0); return; }\n"
             "  if (rcp.z > 0.5) {\n"   /* no FXAA: sharpening only */
             "    vec3 q4 = texture(t, c + vec2(0.0, -rcp.y)).rgb + texture(t, c + vec2(0.0, rcp.y)).rgb + texture(t, c + vec2(-rcp.x, 0.0)).rgb + texture(t, c + vec2(rcp.x, 0.0)).rgb;\n"
             "    o = vec4(clamp(m + (m - q4 * 0.25) * rcp.w, 0.0, 1.0), 1.0); return; }\n"
@@ -1942,7 +1958,8 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
     static f32 sharp = -1; static u32 tsh; if (sharp < 0 || now - tsh > 1000) { tsh = now; sharp = 0.6f; HANDLE fh = CreateFileA("sharpen.txt", 0x80000000, 1, 0, 3, 0x80, 0);   /* sharpen.txt: strength in percent (0 = off) */
         if (fh != (HANDLE)-1) { char sb[8] = {0}; DWORD nr = 0; ReadFile(fh, sb, 7, &nr, 0); CloseHandle(fh); u32 sv = 0; int any = 0; for (DWORD k = 0; k < nr; k++) if (sb[k] >= 0x30 && sb[k] <= 0x39) { sv = sv * 10 + sb[k] - 0x30; any = 1; } if (any) sharp = sv / 100.0f; } }
-    glUniform1i(g_p_tex, 0); glUniform4f(g_p_rcp, 1.0f / w, 1.0f / h, (noaa || g_present_movie) ? 1.0f : 0.0f, g_present_movie ? sharp * 0.5f : sharp);   /* movies: no FXAA (it softened them), light sharpening */
+    static u32 tmv, oldmv; if (now - tmv > 1000) { tmv = now; oldmv = GetFileAttributesA("oldmovie.txt") != 0xFFFFFFFF; }   /* oldmovie.txt (live): movies bilinear again */
+    glUniform1i(g_p_tex, 0); glUniform4f(g_p_rcp, 1.0f / w, 1.0f / h, g_present_movie ? (oldmv ? 1.0f : 2.0f) : noaa ? 1.0f : 0.0f, g_present_movie ? sharp * 0.5f : sharp);   /* movies: no FXAA (it softened them); bicubic + light sharpening */
     glBindVertexArray(g_pvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_curp = 0;
     perf_draw(cw, ch);
     if (!g_present_movie) {   /* Milestone 101: the hit marker - hitmarker_img.raw (96x96 RGBA) over the reticle for 250 ms after a hit (pad[56]) */
@@ -1964,6 +1981,182 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
                 glActiveTexture(0x84C0); glBindTexture(0x0DE1, ht); glUniform1i(h_t, 0); glUniform4f(h_a, a, 0, 0, 0);
                 glUniform4f(h_r, (px - half) / cw * 2.0f - 1.0f, (py - half) / ch * 2.0f - 1.0f, (px + half) / cw * 2.0f - 1.0f, (py + half) / ch * 2.0f - 1.0f);
                 glBindVertexArray(g_pvao); glDrawArrays(5 /* TRIANGLE_STRIP */, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; } } } }
+/* HD movies (Nov 28): when the game plays a Bink movie (the loader puts its name in RING pad[109..119] and bumps pad[108] on each open) and
+   loader\hdmovies\<name>.mp4 exists (tools\hdmovies.py: Real-ESRGAN, 1920x1440), its frames are shown instead of the 640x480 ones. The game's
+   movie keeps playing underneath (sound, timing, skipping): the HD clock starts at the first new picture after the open, frames are decoded
+   in order with Media Foundation (loaded at run time; RGB32 through its video processor) up to the elapsed time, a stop of the game's movie
+   (no CPU-written screen for 0.5 s) closes the file, its end restarts it (looping menu movies). nohdmovies.txt (read every second) = off. */
+typedef struct { u32 a; u16 b, c; u8 d[8]; } MGUID;
+static const MGUID G_MT_MAJOR = {0x48eba18e, 0xf8c9, 0x4687, {0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}};
+static const MGUID G_MT_SUB = {0xf7e34c9a, 0x42e8, 0x4714, {0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}};
+static const MGUID G_VIDEO = {0x73646976, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static const MGUID G_RGB32 = {0x00000016, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static const MGUID G_VPROC = {0xfb394f3d, 0xccf1, 0x42ee, {0xbb, 0xb3, 0xf9, 0xb8, 0x45, 0xd5, 0x68, 0x1d}};   /* MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING */
+static const MGUID G_FSIZE = {0x1652c33d, 0xd6b2, 0x4012, {0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}};   /* MF_MT_FRAME_SIZE */
+static const MGUID G_STRIDE = {0x644b4e48, 0x1e02, 0x4516, {0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6}};  /* MF_MT_DEFAULT_STRIDE */
+#define COMF(o, i) ((*(void ***)(o))[i])
+typedef s32 (__stdcall *HRf)();
+static const MGUID G_NV12 = {0x3231564E, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+static struct { int init; HRf createAttr, createType, createReader; s32 (__stdcall *coinit)(void *, u32); } g_mf;
+static void hm_log(const char *a, const char *b, s32 v) {   /* hd_log.txt: each step of the HD movie path (first 200 lines) */
+    static u32 n; if (n++ > 200) return; char t[200]; u32 q = 0; for (const char *x = a; *x && q < 120; x++) t[q++] = *x; for (const char *x = b; x && *x && q < 180; x++) t[q++] = *x;
+    t[q++] = 0x20; u32 u = (u32)v; for (int s2 = 28; s2 >= 0; s2 -= 4) t[q++] = "0123456789ABCDEF"[(u >> s2) & 15]; t[q++] = 0x0D; t[q++] = 0x0A;
+    HANDLE f = CreateFileA("hd_log.txt", 0x4, 1, 0, 4, 0x80, 0); if (f != (HANDLE)-1) { DWORD w; WriteFile(f, t, q, &w, 0); CloseHandle(f); } }
+/* Nov 28, second design: decoding on the viewer thread made the movie choppy and the sound drop out (the game waits for the viewer's
+   fences; while it decoded, the game's Bink playback and its sound fell behind). Now a worker thread opens the file and decodes NV12 frames
+   (the decoder's own format: no CPU colour conversion, 4.1 MB a frame instead of 11) into a ring of 4 slots; the viewer takes the newest frame
+   due, uploads the Y and UV planes and turns them into RGB in one GPU pass (BT.601 limited range, ffmpeg's default for the encode). */
+#define HM_SLOTS 4
+static volatile u32 g_aud_fill = 4800;   /* sound frames (48 kHz) waiting in the shared ring, set by audio_thread at each refill (HD movie A/V sync) */
+IMP void WINAPI Sleep(DWORD);
+IMP HANDLE WINAPI CreateThread(void *, u32, DWORD (WINAPI *)(void *), void *, DWORD, DWORD *);
+static struct {
+    u32 seq, have, ri; GLuint tex, ty, tuv, fbo, prog, vao; GLint u_y, u_uv; u32 gw, gh;   /* viewer side (GL objects at gw x gh) */
+    long long t0, last_call; u32 lastsum; char name[48]; char path[600]; HANDLE th;
+    volatile u32 state, stop, eos, fin; volatile long long ts[HM_SLOTS]; volatile u32 full[HM_SLOTS];   /* shared with the worker */
+    u8 *buf[HM_SLOTS]; u32 bcap; volatile u32 w, h, stride; volatile u32 ndec; u32 nshow;
+} g_hm;
+static DWORD WINAPI hm_worker(void *arg) {
+    (void)arg; g_mf.coinit(0, 0);
+    u16 wp[600]; u32 n = 0; while (g_hm.path[n] && n < 598) { wp[n] = (u8)g_hm.path[n]; n++; } wp[n] = 0;
+    long long tq0, tq1, tqf; QueryPerformanceCounter(&tq0); QueryPerformanceFrequency(&tqf);
+    void *rd = 0; s32 hr = g_mf.createReader(wp, 0, &rd);
+    QueryPerformanceCounter(&tq1); hm_log("ms to create the reader ", 0, (s32)((tq1 - tq0) * 1000 / tqf));
+    if (hr < 0 || !rd) { hm_log("reader failed ", g_hm.path, hr); g_hm.state = 3; g_hm.fin = 1; return 0; }
+    void *mt = 0; if (g_mf.createType(&mt) >= 0 && mt) {
+        ((s32 (__stdcall *)(void *, const MGUID *, const MGUID *))COMF(mt, 24))(mt, &G_MT_MAJOR, &G_VIDEO);
+        ((s32 (__stdcall *)(void *, const MGUID *, const MGUID *))COMF(mt, 24))(mt, &G_MT_SUB, &G_NV12);
+        hr = ((s32 (__stdcall *)(void *, u32, void *, void *))COMF(rd, 7))(rd, 0xFFFFFFFC, 0, mt); ((u32 (__stdcall *)(void *))COMF(mt, 2))(mt); } else hr = -1;
+    u32 w = 0, h = 0, st = 0; void *cur = 0;
+    if (hr >= 0 && ((s32 (__stdcall *)(void *, u32, void **))COMF(rd, 6))(rd, 0xFFFFFFFC, &cur) >= 0 && cur) {
+        unsigned long long fs = 0; if (((s32 (__stdcall *)(void *, const MGUID *, unsigned long long *))COMF(cur, 8))(cur, &G_FSIZE, &fs) >= 0) { w = (u32)(fs >> 32); h = (u32)fs; }
+        ((s32 (__stdcall *)(void *, const MGUID *, u32 *))COMF(cur, 7))(cur, &G_STRIDE, &st); ((u32 (__stdcall *)(void *))COMF(cur, 2))(cur); }
+    if (hr < 0 || !w || !h || w > 4096 || h > 4096) { hm_log("NV12 refused ", 0, hr); ((u32 (__stdcall *)(void *))COMF(rd, 2))(rd); g_hm.state = 3; g_hm.fin = 1; return 0; }
+    if ((s32)st < (s32)w) st = w;
+    u32 need = st * h * 3 / 2;
+    if (g_hm.bcap < need) { for (int k = 0; k < HM_SLOTS; k++) { if (g_hm.buf[k]) HeapFree(GetProcessHeap(), 0, g_hm.buf[k]); g_hm.buf[k] = HeapAlloc(GetProcessHeap(), 0, need); if (!g_hm.buf[k]) { g_hm.bcap = 0; g_hm.state = 3; g_hm.fin = 1; return 0; } } g_hm.bcap = need; }
+    g_hm.w = w; g_hm.h = h; g_hm.stride = st; __asm__ volatile("" ::: "memory"); g_hm.state = 2; hm_log("opened ", g_hm.name, (s32)(w << 16 | h));
+    QueryPerformanceCounter(&tq1); hm_log("ms to set up the decoder ", 0, (s32)((tq1 - tq0) * 1000 / tqf));
+    u32 wi = 0;
+    while (!g_hm.stop) {
+        u32 k = wi % HM_SLOTS; if (g_hm.full[k]) { Sleep(1); continue; }
+        u32 si = 0, fl = 0; long long ts = 0; void *smp = 0;
+        hr = ((s32 (__stdcall *)(void *, u32, u32, u32 *, u32 *, long long *, void **))COMF(rd, 9))(rd, 0xFFFFFFFC, 0, &si, &fl, &ts, &smp);
+        if (hr < 0 || (fl & 2)) { if (smp) ((u32 (__stdcall *)(void *))COMF(smp, 2))(smp); g_hm.eos = 1; break; }
+        if (!smp) continue;
+        void *buf = 0; if (((s32 (__stdcall *)(void *, void **))COMF(smp, 41))(smp, &buf) >= 0 && buf) {
+            u8 *d = 0; u32 mx = 0, cl = 0; if (((s32 (__stdcall *)(void *, u8 **, u32 *, u32 *))COMF(buf, 3))(buf, &d, &mx, &cl) >= 0 && d) {
+                { static u32 nf; if (nf++ < 3) { hm_log("decoded bytes ", 0, (s32)cl); hm_log("expected bytes ", 0, (s32)need); hm_log("stride ", 0, (s32)st); } }
+                if (!wi) { QueryPerformanceCounter(&tq1); hm_log("ms to the first frame ", 0, (s32)((tq1 - tq0) * 1000 / tqf)); }
+                if (cl >= need) { cpy(g_hm.buf[k], d, need); g_hm.ts[k] = ts; __asm__ volatile("" ::: "memory"); g_hm.full[k] = 1; wi++; g_hm.ndec++; } else { static u32 nk; if (nk++ < 3) hm_log("frame SKIPPED (too small) ", 0, (s32)cl); }
+                ((s32 (__stdcall *)(void *))COMF(buf, 4))(buf); }
+            ((u32 (__stdcall *)(void *))COMF(buf, 2))(buf); }
+        ((u32 (__stdcall *)(void *))COMF(smp, 2))(smp); }
+    ((u32 (__stdcall *)(void *))COMF(rd, 2))(rd); g_hm.fin = 1; return 0; }
+/* Nov 28: the first HD movie took ~2 s before its first frame (the decoder loading and starting) - the original showed meanwhile. When Media
+   Foundation starts (the boot logos), a warm-up thread opens one HD movie, decodes a frame and closes it, so later movies start at once. */
+typedef struct { u32 attr, ct_lo, ct_hi, at_lo, at_hi, wt_lo, wt_hi, sz_hi, sz_lo, r0, r1; char name[260]; char alt[14]; } FINDDATA;
+IMP HANDLE WINAPI FindFirstFileA(const char *, FINDDATA *); IMP BOOL WINAPI FindClose(HANDLE);
+static DWORD WINAPI hm_warm(void *arg) {
+    (void)arg; g_mf.coinit(0, 0); char p[600]; u32 n = GetModuleFileNameA(0, p, 500); while (n && p[n - 1] != '\\') n--; u32 base = n;
+    const char *pat = "hdmovies\\*.mp4"; for (u32 k = 0; pat[k]; k++) p[n++] = pat[k]; p[n] = 0;
+    FINDDATA fd; HANDLE fh = FindFirstFileA(p, &fd); if (fh == (HANDLE)-1) return 0; FindClose(fh);
+    n = base; const char *mid = "hdmovies\\"; for (u32 k = 0; mid[k]; k++) p[n++] = mid[k]; for (u32 k = 0; fd.name[k] && n < 590; k++) p[n++] = fd.name[k]; p[n] = 0;
+    u16 wp[600]; for (u32 k = 0; k <= n; k++) wp[k] = (u8)p[k];
+    long long t0, t1, qf; QueryPerformanceCounter(&t0); QueryPerformanceFrequency(&qf);
+    void *rd = 0; if (g_mf.createReader(wp, 0, &rd) < 0 || !rd) return 0;
+    void *mt = 0; if (g_mf.createType(&mt) >= 0 && mt) { ((s32 (__stdcall *)(void *, const MGUID *, const MGUID *))COMF(mt, 24))(mt, &G_MT_MAJOR, &G_VIDEO);
+        ((s32 (__stdcall *)(void *, const MGUID *, const MGUID *))COMF(mt, 24))(mt, &G_MT_SUB, &G_NV12);
+        ((s32 (__stdcall *)(void *, u32, void *, void *))COMF(rd, 7))(rd, 0xFFFFFFFC, 0, mt); ((u32 (__stdcall *)(void *))COMF(mt, 2))(mt); }
+    u32 si, fl; long long ts; void *smp = 0; ((s32 (__stdcall *)(void *, u32, u32, u32 *, u32 *, long long *, void **))COMF(rd, 9))(rd, 0xFFFFFFFC, 0, &si, &fl, &ts, &smp);
+    if (smp) ((u32 (__stdcall *)(void *))COMF(smp, 2))(smp); ((u32 (__stdcall *)(void *))COMF(rd, 2))(rd);
+    QueryPerformanceCounter(&t1); hm_log("warm-up done, ms ", fd.name, (s32)((t1 - t0) * 1000 / qf)); return 0; }
+static int mf_init(void) {
+    if (!g_mf.init) { g_mf.init = -1;
+        void *o = LoadLibraryA("ole32.dll"), *p = LoadLibraryA("mfplat.dll"), *r = LoadLibraryA("mfreadwrite.dll");
+        if (o && p && r) { g_mf.coinit = (void *)GetProcAddress(o, "CoInitializeEx"); s32 (__stdcall *start)(u32, u32) = (void *)GetProcAddress(p, "MFStartup");
+            g_mf.createAttr = (HRf)GetProcAddress(p, "MFCreateAttributes"); g_mf.createType = (HRf)GetProcAddress(p, "MFCreateMediaType"); g_mf.createReader = (HRf)GetProcAddress(r, "MFCreateSourceReaderFromURL");
+            if (g_mf.coinit && start && g_mf.createType && g_mf.createReader) { g_mf.coinit(0, 0); if (start(0x00020070, 1) >= 0) g_mf.init = 1; } }
+        hm_log(g_mf.init > 0 ? "MF ready" : "MF unavailable", 0, 0);
+        if (g_mf.init > 0 && GetFileAttributesA("nohdwarm.txt") == 0xFFFFFFFF) { HANDLE wt = CreateThread(0, 0, hm_warm, 0, 0, 0); if (wt) CloseHandle(wt); } }
+    return g_mf.init > 0; }
+static void hm_close(void) {
+    if (g_hm.th) { g_hm.stop = 1; for (int i = 0; i < 1000 && !g_hm.fin; i++) Sleep(1); CloseHandle(g_hm.th); g_hm.th = 0; }
+    g_hm.state = 0; g_hm.have = 0; }
+static int hm_start(void) {   /* starts the worker on loader\hdmovies\<name>.mp4 if it exists */
+    char *p = g_hm.path; u32 n = GetModuleFileNameA(0, p, 500); while (n && p[n - 1] != '\\') n--;
+    const char *mid = "hdmovies\\"; for (u32 k = 0; mid[k]; k++) p[n++] = mid[k]; for (u32 k = 0; g_hm.name[k] && n < 590; k++) p[n++] = g_hm.name[k];
+    p[n++] = '.'; p[n++] = 'm'; p[n++] = 'p'; p[n++] = '4'; p[n] = 0;
+    if (GetFileAttributesA(p) == 0xFFFFFFFF) { hm_log("no HD file: ", p, 0); return 0; }
+    g_hm.stop = 0; g_hm.eos = 0; g_hm.fin = 0; g_hm.ri = 0; g_hm.have = 0; for (int k = 0; k < HM_SLOTS; k++) g_hm.full[k] = 0;
+    g_hm.state = 1; g_hm.th = CreateThread(0, 0, hm_worker, 0, 0, 0); if (!g_hm.th) { g_hm.state = 0; return 0; } return 1; }
+static int hm_gl(void) {   /* the GL side at the movie's size: Y / UV textures, the RGB target and the converting program */
+    u32 w = g_hm.w, h = g_hm.h;
+    if (!g_hm.prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nvoid main() { gl_Position = vec4(float((gl_VertexID & 1) * 4 - 1), float((gl_VertexID >> 1) * 4 - 1), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D ty, tuv; out vec4 o;\n"
+            "void main() { ivec2 p = ivec2(gl_FragCoord.xy); float y = 1.164383 * (texelFetch(ty, p, 0).r - 0.0627451); vec2 c = texelFetch(tuv, p / 2, 0).rg - 0.5019608;\n"
+            "  o = vec4(clamp(vec3(y + 1.596027 * c.y, y - 0.391762 * c.x - 0.812968 * c.y, y + 2.017232 * c.x), 0.0, 1.0), 1.0); }\n");
+        if (!vs || !fs) { g_hm.prog = 0xFFFFFFFF; return 0; }
+        g_hm.prog = glCreateProgram(); glAttachShader(g_hm.prog, vs); glAttachShader(g_hm.prog, fs); glBindFragDataLocation(g_hm.prog, 0, "o"); glLinkProgram(g_hm.prog);
+        GLint ok = 0; glGetProgramiv(g_hm.prog, 0x8B82, &ok); if (!ok) { g_hm.prog = 0xFFFFFFFF; return 0; }
+        g_hm.u_y = glGetUniformLocation(g_hm.prog, "ty"); g_hm.u_uv = glGetUniformLocation(g_hm.prog, "tuv"); glGenVertexArrays(1, &g_hm.vao); }
+    if (g_hm.prog == 0xFFFFFFFF) return 0;
+    if (g_hm.gw != w || g_hm.gh != h) {
+        if (!g_hm.tex) { glGenTextures(1, &g_hm.tex); glGenTextures(1, &g_hm.ty); glGenTextures(1, &g_hm.tuv); glGenFramebuffers(1, &g_hm.fbo); }
+        glBindTexture(0x0DE1, g_hm.tex); glTexImage2D(0x0DE1, 0, 0x8058, w, h, 0, 0x80E1, 0x1401, 0); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2800, 0x2601);
+        glBindTexture(0x0DE1, g_hm.ty); glTexImage2D(0x0DE1, 0, 0x8229 /* R8 */, w, h, 0, 0x1903 /* RED */, 0x1401, 0); glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+        glBindTexture(0x0DE1, g_hm.tuv); glTexImage2D(0x0DE1, 0, 0x822B /* RG8 */, w / 2, h / 2, 0, 0x8227 /* RG */, 0x1401, 0); glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
+        glBindTexture(0x0DE1, 0); glBindFramebuffer(0x8D40, g_hm.fbo); glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, g_hm.tex, 0);
+        g_hm.gw = w; g_hm.gh = h; }
+    return 1; }
+static void hm_upload(u32 k) {   /* slot k (NV12) -> g_hm.tex (RGBA) */
+    u32 w = g_hm.w, h = g_hm.h, st = g_hm.stride; u8 *d = g_hm.buf[k];
+    glPixelStorei(0x0CF5 /* UNPACK_ALIGNMENT */, 1);
+    glActiveTexture(0x84CE); glBindTexture(0x0DE1, g_hm.ty); glPixelStorei(0x0CF2, st); glTexSubImage2D(0x0DE1, 0, 0, 0, w, h, 0x1903, 0x1401, d);
+    glActiveTexture(0x84CF); glBindTexture(0x0DE1, g_hm.tuv); glPixelStorei(0x0CF2, st / 2); glTexSubImage2D(0x0DE1, 0, 0, 0, w / 2, h / 2, 0x8227, 0x1401, d + st * h);
+    glPixelStorei(0x0CF2, 0); glPixelStorei(0x0CF5, 4);
+    glBindFramebuffer(0x8D40, g_hm.fbo); glViewport(0, 0, w, h);
+    glDisable(0x0B71); glDisable(0x0BE2); glDisable(0x0B44); glDisable(0x0C11); glDisable(0x0B90); glColorMask(1, 1, 1, 1);
+    glUseProgram(g_hm.prog); g_curp = 0; glUniform1i(g_hm.u_y, 14); glUniform1i(g_hm.u_uv, 15);
+    glBindVertexArray(g_hm.vao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao);
+    glBindTexture(0x0DE1, 0); glActiveTexture(0x84CE); glBindTexture(0x0DE1, 0); glActiveTexture(0x84C0);
+    g_state_ok = 0; state_cache_reset(); }
+static GLuint hd_movie_frame(u32 sum) {   /* called for every CPU-written screen; returns the HD texture to show, or 0 */
+    static u32 tl, off; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; off = GetFileAttributesA("nohdmovies.txt") != 0xFFFFFFFF; }
+    long long t, qf; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&qf);
+    if (g_hm.th && g_hm.last_call && (t - g_hm.last_call) * 1000 / qf > 1000) { hm_close(); hm_log("game movie stopped", 0, 0); }   /* the game's movie stopped (skipped / ended) */
+    u32 seq = g_r->pad[108];
+    if (seq != g_hm.seq) { g_hm.seq = seq; hm_close(); const char *nm = (const char *)&g_r->pad[109]; u32 k = 0; for (; k < 43 && nm[k]; k++) g_hm.name[k] = nm[k]; g_hm.name[k] = 0;
+        g_hm.t0 = 0; g_hm.lastsum = sum; hm_log("movie: ", g_hm.name, (s32)seq); if (g_hm.name[0] && !off && mf_init()) hm_start(); }
+    GLuint res = 0;
+    if (off && g_hm.th) hm_close();
+    if (g_hm.th) {
+        if (g_hm.state == 3) { hm_close(); }
+        else if (g_hm.state == 2 && hm_gl()) {
+            if (!g_hm.t0 && sum != g_hm.lastsum) { g_hm.t0 = t; hm_log("clock started", 0, 0); }
+            if (g_hm.t0) {
+                long long el = (t - g_hm.t0) * 10000000 / qf; int got = -1;
+                {   /* Nov 28 A/V sync: the game's sound reaches the speakers late by the shared ring's fill + the 4 x 20 ms output buffers + ~30 ms in the
+                       driver, so the HD picture runs that much behind the clock (smoothed). hdavsync.txt (ms, read every second, may be negative) adds to it. */
+                    static float lat = -1; static s32 extra; static u32 tx; if (now - tx > 1000) { tx = now; extra = 0; HANDLE fh = CreateFileA("hdavsync.txt", 0x80000000, 1, 0, 3, 0x80, 0);
+                        if (fh != (HANDLE)-1) { char b2[16] = {0}; DWORD nr = 0; ReadFile(fh, b2, 15, &nr, 0); CloseHandle(fh); s32 v = 0, neg = 0; for (DWORD k2 = 0; k2 < nr; k2++) { if (b2[k2] == '-') neg = 1; else if (b2[k2] >= '0' && b2[k2] <= '9') v = v * 10 + (b2[k2] - '0'); } extra = neg ? -v : v; } }
+                    float now_lat = (float)g_aud_fill * 1000.0f / 48000.0f + 80.0f + 30.0f; if (lat < 0) lat = now_lat; else lat += (now_lat - lat) * 0.05f;
+                    el -= (long long)((lat + (float)extra) * 10000.0f);
+                    { static u32 nl2; if (nl2++ < 1) hm_log("A/V delay ms ", 0, (s32)(lat + (float)extra)); } }
+                for (int i = 0; i < HM_SLOTS; i++) { u32 k = g_hm.ri % HM_SLOTS; if (!g_hm.full[k]) break;
+                    if (g_hm.ts[k] > el && (got >= 0 || g_hm.have)) break;   /* not due yet (the very first frame is taken at once) */
+                    if (got >= 0) g_hm.full[got] = 0; got = (int)k; g_hm.ri++; }   /* the newest frame that is due; older ones are dropped */
+                if (got >= 0) { hm_upload((u32)got); g_hm.full[got] = 0; g_hm.have = 1; g_hm.nshow++; }
+                { static long long tr; static u32 nr; if (!tr) tr = t; if ((t - tr) * 1000 / qf >= 2000 && nr < 12) { nr++; hm_log("per 2 s: decoded ", 0, (s32)g_hm.ndec); hm_log("per 2 s: shown ", 0, (s32)g_hm.nshow);
+                    hm_log("ms behind (clock - newest decoded) ", 0, (s32)((el - g_hm.ts[(g_hm.ri + HM_SLOTS - 1) % HM_SLOTS]) / 10000)); g_hm.ndec = 0; g_hm.nshow = 0; tr = t; } }
+                if (g_hm.eos && g_hm.fin && !g_hm.full[g_hm.ri % HM_SLOTS]) {   /* the end: only menu movies loop (others: back to the game's own screens) */
+                    int menu = (g_hm.name[0] | 0x20) == 'm' && (g_hm.name[1] | 0x20) == 'e' && (g_hm.name[2] | 0x20) == 'n' && (g_hm.name[3] | 0x20) == 'u';
+                    hm_close(); hm_log("HD movie ended", 0, menu); if (menu && hm_start()) g_hm.t0 = t; else { g_hm.name[0] = 0; QueryPerformanceCounter(&g_hm.last_call); return 0; } }
+                res = g_hm.have ? g_hm.tex : 0; } } }
+    { static u32 ns; if (res && ns++ < 1) hm_log("showing HD frames", 0, 0); }
+    QueryPerformanceCounter(&g_hm.last_call);   /* measured from the END of this call (the first decode is slow) */
+    return res; }
 static void present_memory(u32 addr) {
     u32 pitch = K(0x20C) & 0xFFFF; if (!pitch) pitch = 2560; u32 w = 640, h = 480;
     if ((addr & 0x03FFFFFF) + pitch * h > 0x4000000) return;
@@ -1977,7 +2170,8 @@ static void present_memory(u32 addr) {
         if (!done && ++pn > 900) { u32 ms = lt ? (u32)((t - lt) * 1000 / qf2) : 0; if (ms > 99) ms = 99; pl[np++] = sum != lastsum ? 0x4E : 0x73; pl[np++] = (char)(0x30 + ms / 10); pl[np++] = (char)(0x30 + ms % 10); pl[np++] = 0x20;
             if (np >= 600 * 4) { HANDLE fh = CreateFileA("present_log.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (fh != (HANDLE)-1) { u32 wr; WriteFile(fh, pl, np, &wr, 0); CloseHandle(fh); } done = 1; } }
         lastsum = sum; lt = t; }
-    glBindFramebuffer(0x8CA8, g_memfbo); g_present_movie = 1; present_tex(g_memtex, w, h); g_present_movie = 0;   /* Milestone 96: 4:3 kept, FXAA (the read framebuffer serves the fallback blit) */
+    {   GLuint ht = 0; { u32 hs = 0; const u32 *q2 = (const u32 *)PHYS(addr); for (u32 i = 0; i < 640 * 480; i += 4801) hs = hs * 31 + q2[i]; ht = hd_movie_frame(hs); }   /* HD movies (Nov 28) */
+        glBindFramebuffer(0x8CA8, g_memfbo); g_present_movie = 1; if (ht) present_tex(ht, g_hm.gw, g_hm.gh); else present_tex(g_memtex, w, h); g_present_movie = 0; }   /* Milestone 96: 4:3 kept, FXAA (the read framebuffer serves the fallback blit) */
     SwapBuffers(g_dc); perf_present(); g_frame++; g_r->frames++; g_state_ok = 0; state_cache_reset();
     { static FB mf; mf.fbo = g_memfbo; mf.w = w; mf.h = h; if (g_shot_req) { { u32 v[2] = {g_shot_n + 1, g_frame}; dcol_line(v, 2, "SHOT"); } static char nm[24]; u32 k = ++g_shot_n, q = 0; const char *s = "shot"; while (*s) nm[q++] = *s++; char d[10]; int z = 0; do d[z++] = (char)(0x30 + k % 10); while (k /= 10); while (z) nm[q++] = d[--z]; s = ".bmp"; while (*s) nm[q++] = *s++; nm[q] = 0; g_save_name = nm; g_shot_req = 0; save_frame(&mf); g_save_name = "frame.bmp"; }
       u32 t = GetTickCount(); if (t - g_last_save > 5000) { g_last_save = t; save_frame(&mf); } }
@@ -2383,6 +2577,7 @@ static DWORD WINAPI audio_thread(void *p) {
                     for (int q = 10000; q; q /= 10) al[na++] = (char)(0x30 + fl / q % 10); al[na++] = (char)(0x30 + i); al[na++] = 0x20;
                     if (na >= 300 * 11) { HANDLE fh = CreateFileA("audio_log.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (fh != (HANDLE)-1) { u32 wr; WriteFile(fh, al, na, &wr, 0); CloseHandle(fh); } done = 1; } }
                 lt = t; }
+            g_aud_fill = a->wpos - a->rpos;
             if (g_r) { u32 fill = a->wpos - a->rpos; g_r->pad[11]++; if (fill < g_r->pad[12] || !g_r->pad[13]) { g_r->pad[12] = fill; g_r->pad[13] = 1; } }   /* buffers refilled, lowest fill seen */
             for (u32 k = 0; k < 960; k++) {
                 if (a->wpos != a->rpos) { u32 r = a->rpos % AUDIO_FRAMES; buf[i][k * 2] = a->pcm[r * 2]; buf[i][k * 2 + 1] = a->pcm[r * 2 + 1]; a->rpos++; }

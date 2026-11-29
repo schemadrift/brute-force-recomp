@@ -112,6 +112,13 @@ static s32 open_file(HANDLE *h, u32 access, OATTR *oa, IOSB *io, u32 disp, u32 o
     out("  open "); out(oa->name ? "" : "(null)"); { char t[200]; u32 l = oa->name ? oa->name->len : 0; if (l > 190) l = 190; memcpy_(t, oa->name ? oa->name->buf : "", l); t[l] = 0; out(t); }
     out(" -> "); out(w); out(f == INVALID_HANDLE ? "  NOT FOUND" : ""); { IMP DWORD WINAPI GetCurrentThreadId(void); out("  [t"); dec(GetCurrentThreadId()); out("]\r\n"); }
     if (f == INVALID_HANDLE) { u32 st = err_status(); if (io) io->status = st; return st; }
+    {   /* HD movies (Nov 28): a Bink movie opened -> its name (without .bik, up to 43 chars) in RING pad[109..119], then pad[108]++ so the
+           viewer can show loader\hdmovies\<name>.mp4 instead (tools\hdmovies.py) */
+        u32 n = 0; while (w[n]) n++;
+        if (n > 4 && w[n - 4] == '.' && (w[n - 3] | 0x20) == 'b' && (w[n - 2] | 0x20) == 'i' && (w[n - 1] | 0x20) == 'k') {
+            u32 s = n - 4; while (s && w[s - 1] != '\\' && w[s - 1] != '/') s--;
+            u32 *gpu_pad(void); u32 *pd = gpu_pad();
+            if (pd) { char *nm = (char *)&pd[109]; u32 k = 0; for (; k < 43 && s + k < n - 4; k++) nm[k] = w[s + k]; nm[k] = 0; __asm__ volatile("" ::: "memory"); pd[108]++; } } }
     fh_add(f, w); *h = f;
     if (io) { io->status = 0; io->info = created ? 2 : 1; }
     return ST_OK;
