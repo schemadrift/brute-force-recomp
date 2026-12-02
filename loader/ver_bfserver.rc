@@ -1,0 +1,3 @@
+#define BF_DESC "Brute Force PC recomp - online server"
+#define BF_NAME "bfserver.exe"
+#include "version.rc"

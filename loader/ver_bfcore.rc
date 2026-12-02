@@ -1,0 +1,4 @@
+#define BF_DESC "Brute Force PC recomp - game core"
+#define BF_NAME "bfcore.dll"
+#define BF_DLL
+#include "version.rc"

@@ -46,6 +46,8 @@
 !/loader/run_loader.bat
 !/loader/rbench.bat
 !/loader/bruteforce.ico
+!/loader/*.rc
+!/loader/bf.manifest
 
 # HD replacement movies (Nov 28): the downloaded upscaler, work files and output (made from the game: never committed)
 /tools/realesrgan/

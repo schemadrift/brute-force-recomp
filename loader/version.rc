@@ -1,0 +1,48 @@
+// Dec 1, 2026: Windows version details (and, for the programs, a manifest and the icon) for every loader binary.
+// Unsigned programs with no version details are what Defender's machine-learning check flagged as Wacatac.B!ml; normal
+// programs carry these. Each binary has a small ver_<name>.rc that sets these and includes this file:
+//   BF_DESC, BF_NAME, and BF_DLL / BF_ICON when they apply
+#define VS_FF_NONE 0
+
+#ifdef BF_ICON
+1 ICON "bruteforce.ico"
+#endif
+
+#ifdef BF_DLL
+2 24 "bf.manifest"
+#else
+1 24 "bf.manifest"
+#endif
+
+1 VERSIONINFO
+FILEVERSION 0,100,0,0
+PRODUCTVERSION 0,100,0,0
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0
+FILEOS 0x40004
+#ifdef BF_DLL
+FILETYPE 2
+#else
+FILETYPE 1
+#endif
+FILESUBTYPE 0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Brute Force PC recomp project"
+      VALUE "FileDescription", BF_DESC
+      VALUE "FileVersion", "0.100.0.0"
+      VALUE "InternalName", BF_NAME
+      VALUE "OriginalFilename", BF_NAME
+      VALUE "ProductName", "Brute Force PC recomp"
+      VALUE "ProductVersion", "0.100"
+      VALUE "Comments", "Open-source PC loader; runs the player's own copy of the game. github.com/zackattackly/brute-force-recomp"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

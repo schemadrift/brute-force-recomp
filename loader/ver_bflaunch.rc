@@ -1,0 +1,4 @@
+#define BF_DESC "Brute Force PC recomp - game launcher"
+#define BF_NAME "bflaunch.exe"
+#define BF_ICON
+#include "version.rc"

@@ -1,0 +1,4 @@
+#define BF_DESC "Brute Force PC recomp - game window"
+#define BF_NAME "bfview.exe"
+#define BF_ICON
+#include "version.rc"
