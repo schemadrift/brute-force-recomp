@@ -91,6 +91,10 @@ def patch_menus(path):
         if (t.w & 0xf000) == 0xa000 and u32(t) == CONTROLS: t.v = struct.pack('<I', KB_MENU)
         if (t.w & 0xf000) == 0xa000 and u32(t) == 0x02a91d98: t.v = struct.pack('<I', KB_MSG)   # the message control
         if (t.w & 0xf000) == 0xd000 and len(t.v) == 8 and f2(t) == (354.0, 315.0): t.v = struct.pack('<ff', 440.0, 270.0)
+        # Dec 1: the Accept hint (12,332) sat over the last lines of the list: the panel grows 30 px (470x360 -> 470x390, backgrounds
+        # 500x360 -> 500x390) and the hint moves to y 362
+        if (t.w & 0xf000) == 0xd000 and len(t.v) == 8 and f2(t) in ((470.0, 360.0), (500.0, 360.0), (12.0, 332.0)):
+            t.v = struct.pack('<ff', *{(470.0, 360.0): (470.0, 390.0), (500.0, 360.0): (500.0, 390.0), (12.0, 332.0): (12.0, 362.0)}[f2(t)])
     doc.toks[cm_end + 1:cm_end + 1] = nm
     # a count token in front of the run of 'menus' elements, if there is one
     first = next(i for i, t in enumerate(doc.toks) if (t.w & 0xf000) == 0 and tagname(doc, t) == H['menus'])

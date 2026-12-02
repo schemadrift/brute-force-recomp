@@ -107,6 +107,13 @@ def one(name):
 
 
 def main():
+    # Nov 30: Windows put the PC to sleep at 00:38 on Nov 29 and the run never came back. While this runs the system stays awake
+    # (ES_CONTINUOUS | ES_SYSTEM_REQUIRED; the screen may still turn off); Windows drops the request when the process ends.
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
+    except Exception:
+        pass
     os.makedirs(OUT, exist_ok=True)
     names = sys.argv[1:] or sorted((os.path.splitext(x)[0] for x in os.listdir(GAME)
                                     if x.lower().endswith(".bik") and os.path.splitext(x)[0].lower() not in SKIP), key=order)

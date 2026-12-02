@@ -33,6 +33,13 @@ void patch_check(const char *w) {
     u8 *f = load(w, &fn);
     if (f && pn >= 21 && *(u32 *)p == 0x31504642 /* BFP1 */) {
         u32 osz = *(u32 *)(p + 4), oh = *(u32 *)(p + 8), nsz = *(u32 *)(p + 12), nh = *(u32 *)(p + 16);
+        char bk[310]; { u32 b = 0; while (w[b] && b < 300) { bk[b] = w[b]; b++; } bk[b++] = '.'; bk[b++] = 'o'; bk[b++] = 'r'; bk[b++] = 'i'; bk[b++] = 'g'; bk[b] = 0; }
+        /* Dec 1: a file patched by an EARLIER version of this patch matches neither hash; its kept original (<file>.orig) is
+           patched instead, so updated patches reach players who already have the old one */
+        if (!(fn == nsz && fnv(f, fn) == nh) && !(fn == osz && fnv(f, fn) == oh)) {
+            u32 bn; u8 *bo = load(bk, &bn);
+            if (bo && bn == osz && fnv(bo, bn) == oh) { HeapFree(GetProcessHeap(), 0, f); f = bo; fn = bn; out("  [patch] updating from the kept original\r\n"); }
+            else if (bo) HeapFree(GetProcessHeap(), 0, bo); }
         if (fn == nsz && fnv(f, fn) == nh) { }   /* already patched */
         else if (fn == osz && fnv(f, fn) == oh) {
             u8 *o = HeapAlloc(GetProcessHeap(), 0, nsz + 1); u32 on = 0, i = 20, ok = o != 0;
@@ -41,7 +48,6 @@ void patch_check(const char *w) {
                 else if (p[i] == 2 && i + 5 <= pn) { u32 len = *(u32 *)(p + i + 1); if (i + 5 + len > pn || on + len > nsz) ok = 0; else { memcpy_(o + on, p + i + 5, len); on += len; } i += 5 + len; }
                 else ok = 0; }
             if (ok && on == nsz && fnv(o, on) == nh) {
-                char bk[310]; u32 b = 0; while (w[b] && b < 300) { bk[b] = w[b]; b++; } bk[b++] = '.'; bk[b++] = 'o'; bk[b++] = 'r'; bk[b++] = 'i'; bk[b++] = 'g'; bk[b] = 0;
                 if (GetFileAttributesA(bk) == 0xFFFFFFFF) CopyFileA(w, bk, 1);
                 HANDLE h = CreateFileA(w, 0x40000000, 0, 0, 2, 0x80, 0);
                 if (h != (HANDLE)-1) { DWORD wr; WriteFile(h, o, on, &wr, 0); CloseHandle(h); out("  [patch] applied "); out(pp); out("\r\n"); }

@@ -108,6 +108,9 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   - **Online:** System Link over UDP (`net.c`, emulated NVNET chip; `netplay.txt` = `host` / `join addr`). Hosting is tested; joining from a 2nd PC is not yet.
   - **Window:** full screen by default (F11 toggles, `windowed.txt`).
   - **Download:** `dist\make_dist.ps1` -> BruteForceRecomp.zip. It holds an installer plus patches (`tools\make_patches.py` after editing game files); never put xbox_hdd in it.
+    Dec 1: patch.c applies an updated patch to the kept `<file>.orig` when the file is an older patched version (before, it was
+    left alone, so menu fixes never reached existing players). Same day: KEY BINDINGS panel 30 px taller, Accept hint y 332 -> 362
+    (kbmenu_patch.py; it sat over the last list lines).
 - Milestone 100 (online relay): PLAY ONLINE needs no setup. Every loader runs net.c's BFN2 "online" mode against bflist.exe
   ("relay" mode) on 127.0.0.1:<port-1>; the helper carries the frames over a WebSocket to the worker's Durable Object relay
   rooms (dist\matchlist, wss://brute-force-list...workers.dev/relay?room=R, a MAC-learning switch). On by default from
