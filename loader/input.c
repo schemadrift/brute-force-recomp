@@ -2682,6 +2682,9 @@ essential:
            play.bat restarted it endlessly). Media-patched copies already jump past the result: do the same (jge -> jmp). */
         u8 *p = (u8 *)0x2F8257; if (p[0] == 0x7D && p[1] == 0x06) { p[0] = 0xEB; out("Disc authentication: skipped (original default.xbe)\r\n"); }
         else if (p[0] == 0xEB && p[1] == 0x06) out("Disc authentication: already skipped by this default.xbe\r\n"); }
+    /* Dec 3 (user): no DEMOS on the title screen. When its button (0x16f9270e) is made the game hides and disables it if demos.xbe is not on the
+       disc (0xF8A76: file check, jne past the hiding); the jne is taken out, so it always does. */
+    {   u8 *p = (u8 *)0xF8A88; if (p[0] == 0x75 && p[1] == 0x12) { p[0] = p[1] = 0x90; out("Title screen: DEMOS hidden\r\n"); } else out("Title screen: DEMOS check not found\r\n"); }
     {   u8 *p = (u8 *)0x37834E; if (p[0] == 0x8B && p[1] == 0x08 && p[2] == 0x56) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)gamma_stub - (0x37834E + 5); out("Gamma ramp: captured\r\n"); } }
     {   u32 n = jmp_to(0x2F2986, QueryPerformanceCounter_, 0x8B) + jmp_to(0x377780, rdtsc_, 0x0F);
         out("Clock functions patched: "); dec(n); out(" of 2 (733 MHz time-stamp counter)\r\n"); }
