@@ -295,9 +295,25 @@ static void sens_save(void) {
     for (int i = 0; i < 3; i++) { u32 v = (u32)g_sens[i]; char d[12]; int z = 0; do d[z++] = (char)(0x30 + v % 10); while (v /= 10); while (z) t[q++] = d[--z]; for (const char *l = nm[i]; *l; l++) t[q++] = *l; t[q++] = 13; t[q++] = 10; }
     HANDLE f = CreateFileA("mouse_speed.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return; DWORD w; WriteFile(f, t, q, &w, 0); CloseHandle(f);
     out("  [sens] saved: look "); dec(g_sens[0]); out(" aim "); dec(g_sens[1]); out(" scope "); dec(g_sens[2]); out("\r\n"); }
+/* Dec 3 (user: "it skips over the quit option"): in a mission without chapters the game hides RESTART CHAPTER and moves AIMING and QUIT up
+   one place (0xF7420); it does not know our two entries, so QUIT stood above KEY BINDINGS while the keys still reach it last. The three are put
+   below AIMING in the order of the keys. A menu's items: pointers at +0x74..+0x78; an item: name +0x24, x +0xC, y +0x10, SetPosition(x, y) 0x8BC00. */
+static void pause_order(void) {
+    u8 *mo = menu_top(); if (!mo || *(u32 *)(mo + 0x24) != 0xfdcd29b4u || !readable(mo + 0x74, 8)) return;
+    static const u32 nm[4] = {0x0e610311 /* AIMING */, 0x4b42a001 /* KEY BINDINGS */, 0x4b42a011 /* MOUSE SENSITIVITY */, 0x13d713e1 /* QUIT */};
+    u8 *it[4] = {0, 0, 0, 0}, **p = *(u8 ***)(mo + 0x74), **e = *(u8 ***)(mo + 0x78); if (e < p || e - p > 64 || !readable(p, (u32)(e - p) * 4)) return;
+    for (; p < e; p++) if (*p && readable(*p, 0x28)) for (int k = 0; k < 4; k++) if (*(u32 *)(*p + 0x24) == nm[k]) it[k] = *p;
+    if (!it[0] || !it[1] || !it[2] || !it[3]) return;
+    #define IY(q) (*(float *)((q) + 0x10))
+    if (IY(it[3]) > IY(it[2])) return;   /* already last */
+    float y = IY(it[0]); for (int k = 1; k < 4; k++) { float ny = y + 25.0f * k; ((void (__thiscall *)(void *, u32, float))0x8BC00)(it[k], *(u32 *)(it[k] + 0xC), ny); }
+    static u32 nl; if (nl++ < 5) { out("  [pause] no RESTART CHAPTER here: QUIT moved below MOUSE SENSITIVITY, y "); dec((u32)IY(it[3])); out("\r\n"); }
+    #undef IY
+}
 static void ms_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int cur, open, dirty, closing, held_dir; static u32 close_until, t_press, t_rep, seq, t_dirty; static int need_release;
     u32 now = GetTickCount(); u32 *pd = gpu_pad(); if (!pd) return;
+    pause_order();
     pd[126] = menu_is_open(0xfdcd29b4u) ? now | 1 : 0;   /* the pause menu (or a screen over it): the viewer keeps the mouse arrow hidden (user), except on the sensitivity screen */
     int dir = (*pb & 1) || s->ly > 16000 ? 1 : (*pb & 2) || s->ly < -16000 ? 2 : (*pb & 4) || s->lx < -16000 ? 3 : (*pb & 8) || s->lx > 16000 ? 4 : 0;
     int go = an[0] > 64 || an[1] > 64 || (*pb & 0x30);   /* A, B (Esc), START (Enter), BACK */

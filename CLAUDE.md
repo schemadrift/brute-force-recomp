@@ -314,6 +314,8 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   panel 50 px taller for its 7 entries. After kbmenu_patch.py: copy string-table-en.xmb over .ol_orig, online_strings.py, make_patches.py.
   No mouse arrow in the pause menu (Dec 2, user: "good"): RING pad[126] = pause menu open anywhere in the menu list; bfview.c keeps the mouse
   captured there (buttons and movement dropped) and frees it only while the sensitivity screen is open.
+  Missions without chapters (Dec 3): the game hides RESTART CHAPTER and moves AIMING and QUIT up (0xF7420), which put QUIT above our entries
+  while the keys reach it last ("skips over quit"); input.c pause_order puts KEY BINDINGS, MOUSE SENSITIVITY, QUIT below AIMING.
 - HUD corner move and text (Dec 2): the SQUAD KILLED screen keeps the player camera running (pad[55] says gameplay), so hud_move shifted
   its letters in the radar area ("DNA Se|quences", "Clone Squad"). hud_move now skips font quads (256x512) and icon quads next to them.
 - Milestone 103 (mouse in the menus, works): silver arrow cursor (bfview.c make_arrow); hovering an option highlights it, left click
