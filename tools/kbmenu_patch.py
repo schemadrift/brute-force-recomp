@@ -8,13 +8,22 @@ Pause menu (#fdcd29b4): a sixth button, copied from RESTART CHAPTER, named KB_BT
 script (event 2, action 1 = open a menu, like PROFILE OPTIONS) that opens KB_MENU; QUIT moves to y 160, the two button hints to
 y 200, the menu grows to 229 px.
 Key-binding screen KB_MENU: a copy of the "Controls" help panel (#15d8de40): title STR_KB_TITLE, message STR_KB_BODY in a control
-named KB_MSG (input.c finds it by that name and rewrites its text while the screen is open)."""
+named KB_MSG (input.c finds it by that name and rewrites its text while the screen is open).
+
+Dec 2: a seventh button, MOUSE SENSITIVITY (MS_BTN, y 160; QUIT to 185, hints to 225, menu 254 px; the panel's picture has one size, the viewer lengthens it: bfgl.c pause_panel), opens MS_MENU: a copy
+of the same panel with the labels LOOK / AIM / SCOPE. The sliders beside them are drawn by the viewer (bfgl.c ms_draw) and run by
+input.c ms_screen.
+
+Run order: this script, then copy string-table-en.xmb over string-table-en.xmb.ol_orig, online_strings.py, make_patches.py."""
 import sys, os, struct, shutil
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xmbedit
 from xmbedit import Tok
 
 KB_BTN, KB_MENU, STR_KB_TITLE, STR_KB_BODY, KB_MSG = 0x4b42a001, 0x4b42a002, 0x4b42a003, 0x4b42a004, 0x4b42a005
+MS_BTN, MS_MENU, STR_MS_TITLE = 0x4b42a011, 0x4b42a012, 0x4b42a013
+STR_MS_TEXT = (0x4b42a014, 0x4b42a015, 0x4b42a016, 0x4b42a017)   # LOOK, AIM, SCOPE, the hint line
+MS_TEXT = ('LOOK', 'AIM', 'SCOPE', 'Up/Down: choose   Left/Right: change   Esc: back')
 PAUSE, CONTROLS, RESTART_CH, QUIT = 0xfdcd29b4, 0x15d8de40, 0x1ffd6617, 0x13d713e1
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMMON = os.path.join(HERE, '..', 'loader', 'xbox_hdd', 'p5', 'common')
@@ -65,22 +74,23 @@ def patch_menus(path):
     es = next(i for i, t in enumerate(doc.toks) if (t.w & 0xf000) == 0 and tagname(doc, t) == H['event-script'] and doc.toks[i + 2].v == b'\x02')
     es_toks = clone(doc.toks[es:xmbedit.match_end(doc.toks, es) + 1])
     es_toks[1].v = b'\x03'; es_toks[2].v = b'\x01'; es_toks[3].v = struct.pack('<I', KB_MENU)   # event 2, action 0 = open a menu by name (action 1 opens a menu-sequence)
-    nb = clone(doc.toks[rc:rc_end + 1])
-    for t in nb:
-        if (t.w & 0xf000) == 0xa000 and u32(t) == RESTART_CH: t.v = struct.pack('<I', KB_BTN)
-        if (t.w & 0xf000) == 0xa000 and tagname(doc, t) == H['display-string-id']: t.v = struct.pack('<I', STR_KB_TITLE)
-    nb = nb[:-1] + es_toks + nb[-1:]
-    # positions: the new button at 135, QUIT to 160, hints (y 175) to 200, menu height 204 -> 229
+    def button(name, title, menu, y):
+        b = clone(doc.toks[rc:rc_end + 1]); ev = clone(es_toks); ev[3].v = struct.pack('<I', menu)
+        for t in b:
+            if (t.w & 0xf000) == 0xa000 and u32(t) == RESTART_CH: t.v = struct.pack('<I', name)
+            if (t.w & 0xf000) == 0xa000 and tagname(doc, t) == H['display-string-id']: t.v = struct.pack('<I', title)
+            if (t.w & 0xf000) == 0xd000 and len(t.v) == 8 and f2(t) == (0.0, 85.0): t.v = struct.pack('<ff', 0.0, y)
+        return b[:-1] + ev + b[-1:]
+    nb = button(KB_BTN, STR_KB_TITLE, KB_MENU, 135.0) + button(MS_BTN, STR_MS_TITLE, MS_MENU, 160.0)
+    # positions: the new buttons at 135 and 160, QUIT to 185, hints (y 175) to 225, menu height 204 -> 254
     for i in range(pm, xmbedit.match_end(doc.toks, pm)):
         t = doc.toks[i]
         if (t.w & 0xf000) == 0xd000 and len(t.v) == 8:
             x, y = f2(t)
-            if y == 175.0: t.v = struct.pack('<ff', x, 200.0)
-            if (x, y) == (272.0, 204.0): t.v = struct.pack('<ff', 272.0, 229.0)
-    set_pos(doc, quit_btn, 0.0, 160.0)
-    for i, t in enumerate(nb):
-        if (t.w & 0xf000) == 0xd000 and len(t.v) == 8 and f2(t) == (0.0, 85.0): t.v = struct.pack('<ff', 0.0, 135.0)
-    cnt = doc.toks[items + 1]; assert (cnt.w & 0xf000) == 0x9000; cnt.w += 1    # 5 -> 6 buttons
+            if y == 175.0: t.v = struct.pack('<ff', x, 225.0)
+            if (x, y) == (272.0, 204.0): t.v = struct.pack('<ff', 272.0, 254.0)
+    set_pos(doc, quit_btn, 0.0, 185.0)
+    cnt = doc.toks[items + 1]; assert (cnt.w & 0xf000) == 0x9000; cnt.w += 2    # 5 -> 7 buttons
     doc.toks[quit_btn:quit_btn] = nb
     # ---- the key-binding screen: a copy of the Controls panel ----
     cm = enclosing(doc, find_value(doc, CONTROLS), H['menus']); cm_end = xmbedit.match_end(doc.toks, cm)
@@ -95,11 +105,29 @@ def patch_menus(path):
         # 500x360 -> 500x390) and the hint moves to y 362
         if (t.w & 0xf000) == 0xd000 and len(t.v) == 8 and f2(t) in ((470.0, 360.0), (500.0, 360.0), (12.0, 332.0)):
             t.v = struct.pack('<ff', *{(470.0, 360.0): (470.0, 390.0), (500.0, 360.0): (500.0, 390.0), (12.0, 332.0): (12.0, 362.0)}[f2(t)])
-    doc.toks[cm_end + 1:cm_end + 1] = nm
+    # ---- the mouse sensitivity screen: the same panel (its picture has one size, 360 px high) with four texts instead of the message ----
+    ms = clone(doc.toks[cm:cm_end + 1]); texts = [i for i, t in enumerate(ms) if (t.w & 0xf000) == 0xa000 and tagname(doc, t) == H['text']]
+    ms[texts[0]].v = struct.pack('<I', STR_MS_TITLE)
+    d2 = xmbedit.Doc(doc.head, ms, doc.names, doc.ver)
+    st = enclosing(d2, texts[1], NAME('static-text')); st_end = xmbedit.match_end(ms, st); msg = ms[st:st_end + 1]
+    first_st = enclosing(d2, texts[0], NAME('static-text')); assert (ms[first_st - 1].w & 0xf000) == 0x9000 and (ms[first_st - 1].w & 0x7ff) == 2
+    ms[first_st - 1].w += 3   # 2 -> 5 static texts
+    new = []
+    for k, (x, y, w, h) in enumerate(((30.0, 85.0, 110.0, 24.0), (30.0, 140.0, 110.0, 24.0), (30.0, 195.0, 110.0, 24.0), (30.0, 260.0, 425.0, 24.0))):
+        c = clone(msg)
+        for t in c:
+            if (t.w & 0xf000) == 0xa000 and u32(t) == 0x02a91d98: t.v = struct.pack('<I', STR_MS_TEXT[k] + 0x10)
+            if (t.w & 0xf000) == 0xa000 and tagname(doc, t) == H['text']: t.v = struct.pack('<I', STR_MS_TEXT[k])
+            if (t.w & 0xf000) == 0xd000 and len(t.v) == 8: t.v = struct.pack('<ff', w, h) if f2(t) == (354.0, 315.0) else struct.pack('<ff', x, y)
+        new += c
+    ms[st:st_end + 1] = new
+    for t in ms:
+        if (t.w & 0xf000) == 0xa000 and u32(t) == CONTROLS: t.v = struct.pack('<I', MS_MENU)
+    doc.toks[cm_end + 1:cm_end + 1] = nm + ms
     # a count token in front of the run of 'menus' elements, if there is one
     first = next(i for i, t in enumerate(doc.toks) if (t.w & 0xf000) == 0 and tagname(doc, t) == H['menus'])
     if (doc.toks[first - 1].w & 0xf000) == 0x9000:
-        c = doc.toks[first - 1]; n = c.w & 0x7ff; assert not (c.w & 0x800); c.w += 1; print('menus count', n, '->', n + 1)
+        c = doc.toks[first - 1]; n = c.w & 0x7ff; assert not (c.w & 0x800); c.w += 2; print('menus count', n, '->', n + 2)
     xmbedit.save(path, doc)
 
 def patch_strings(path, title, body):
@@ -114,8 +142,8 @@ def patch_strings(path, title, body):
             else: vb.append(b); break
         e[2].v = bytes(vb) + raw; return e
     end = xmbedit.match_end(doc.toks, 0)
-    doc.toks[end:end] = ent(STR_KB_TITLE, title) + ent(STR_KB_BODY, body)
-    cnt.w += 2
+    doc.toks[end:end] = ent(STR_KB_TITLE, title) + ent(STR_KB_BODY, body) + ent(STR_MS_TITLE, 'MOUSE SENSITIVITY') + sum((ent(i, s) for i, s in zip(STR_MS_TEXT, MS_TEXT)), [])
+    cnt.w += 7
     xmbedit.save(path, doc)
 
 if __name__ == '__main__':

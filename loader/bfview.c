@@ -53,7 +53,7 @@ static void paint(void) {
 }
 /* mouse capture (Milestone 87): a click in the window captures the mouse (hidden, kept in the window, movement sent
    to the loader as aim); F10 or leaving the window releases it. The capturing click itself does not fire. */
-static int g_cap, g_cap_pending;
+static int g_cap, g_cap_pending, g_nomove;   /* g_nomove: captured in the pause menu, the movement is dropped */
 static void mouse_release(void) { if (g_cap || g_cap_pending) { g_cap = g_cap_pending = 0; v->mcap = 0; ClipCursor(0); ShowCursor(1); } }
 static void mouse_center(s32 *c) { s32 rc[4]; GetClientRect(g_wnd, rc); c[0] = rc[2] / 2; c[1] = rc[3] / 2; ClientToScreen(g_wnd, c); }
 static void mouse_capture(void) {
@@ -120,6 +120,7 @@ static u32 g_wheel_up_until, g_wheel_dn_until;   /* Milestone 96: a wheel notch 
 static s32 WINAPI wndproc(void *h, u32 m, u32 wp, u32 lp) {
     if (m == 0x020A) { short d = (short)(wp >> 16); if (d > 0) g_wheel_up_until = GetTickCount() + 120; else if (d < 0) g_wheel_dn_until = GetTickCount() + 120; return 0; }   /* WM_MOUSEWHEEL */
     if (m == 0x0010) { mouse_release(); v->closed = 1; ExitProcess(0); }   /* WM_CLOSE: tell the loader, then end */
+    if (m >= 0x0200 && m <= 0x0204 && g_gl && !g_cap) { int gl_ms_mouse(u32, u32, s32, s32); if (gl_ms_mouse(m, wp, (short)(lp & 0xFFFF), (short)(lp >> 16))) return 0; }   /* Dec 2: the mouse sensitivity sliders */
     if (m == 0x0201) {   /* WM_LBUTTONDOWN: a menu option (options on screen, not in play), else capture for aiming */
         g_userfree = 0;
         if (g_gl && !g_cap && gl_menu_up() && !gl_gameplay()) gl_menu_click((short)(lp & 0xFFFF), (short)(lp >> 16), 1); else mouse_capture(); }
@@ -178,14 +179,19 @@ void WINAPI start(void) {
         { u32 nw = GetTickCount(); v->keys[0x0E] = fg && nw < g_wheel_up_until; v->keys[0x0F] = fg && nw < g_wheel_dn_until; }   /* the mouse wheel */
         if (!fg) mouse_release();
         if (g_gl) {   /* Milestone 103: menus - the mouse buttons are not game buttons there (clicks pick options); the pause menu frees the mouse */
-            if (!g_cap) { v->keys[1] = v->keys[2] = v->keys[4] = 0; }
-            if (g_cap && gl_menu_up() && !gl_gameplay()) mouse_release();
+            /* Dec 2 (user): no arrow in the pause menu (the keys work it), only on its MOUSE SENSITIVITY screen: the mouse stays captured there, or is
+               taken again after that screen; its buttons and movement do nothing meanwhile */
+            int gl_paused(void), gl_ms_open(void); int msup = gl_ms_open(), paused = gl_paused() && !msup; g_nomove = paused;
+            if (msup && (g_cap || g_cap_pending)) mouse_release();
+            if (paused && fg && !g_cap && !g_cap_pending && !g_userfree && !(GetAsyncKeyState(1) & 0x8000)) mouse_capture();
+            if (!g_cap || paused) { v->keys[1] = v->keys[2] = v->keys[4] = 0; }
+            if (g_cap && gl_menu_up() && !gl_gameplay() && !paused) mouse_release();
             /* auto capture (user): in play, with the window in front and no menu options on the screen, the mouse is taken for
                aiming without a click; F10 leaves it free until the next click in the window */
             if (fg && !g_cap && !g_cap_pending && !g_userfree && gl_gameplay() && !gl_menu_up() && !(GetAsyncKeyState(1) & 0x8000)) mouse_capture();
             { u8 mk[256]; mk[0x88] = mk[0x89] = mk[0x8A] = mk[0x8B] = 0; gl_menu_keys(mk); for (int k = 0x88; k <= 0x8B; k++) { u8 want = fg ? mk[k] : 0; if (v->keys[k] != want) v->keys[k] = want; } } }
         if (g_cap_pending && !(GetAsyncKeyState(1) & 0x8000)) { g_cap_pending = 0; g_cap = 1; v->mcap = 1; }   /* captured once the click is let go */
-        if (g_cap || g_cap_pending) { s32 p[2], c[2]; GetCursorPos(p); mouse_center(c); if (p[0] != c[0] || p[1] != c[1]) { if (g_cap) { v->mdx += p[0] - c[0]; v->mdy += p[1] - c[1]; } SetCursorPos(c[0], c[1]); } }
+        if (g_cap || g_cap_pending) { s32 p[2], c[2]; GetCursorPos(p); mouse_center(c); if (p[0] != c[0] || p[1] != c[1]) { if (g_cap && !g_nomove) { v->mdx += p[0] - c[0]; v->mdy += p[1] - c[1]; } SetCursorPos(c[0], c[1]); } }
         if (g_gl) { u32 t0 = GetTickCount(); int any = 0; while (gl_pump() && GetTickCount() - t0 < 30) any = 1; extern void gl_account(u32 busy, int any); gl_account(GetTickCount() - t0, any); }
         else if (v->frame != last) { last = v->frame; paint(); }
         if (t % 30 == 0) { int same = 1, k = 0; for (; k < 127 && v->title[k]; k++) if (title[k] != v->title[k]) same = 0; if (title[k]) same = 0;

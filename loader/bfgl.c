@@ -1619,6 +1619,7 @@ void gl_menu_keys(u8 *keys) {   /* called by bfview.exe's loop: sets the private
        menu turns busy (it took it) or 60 ms; the next one goes as soon as it is ready again. Where the selection is going is kept
        here (g_mm.exp), so a step does not wait for the highlight's fade to show; the screen corrects it whenever it is steady. */
     static s32 exp = -1; static u32 seen_busy;
+    { int gl_ms_open(void); if (gl_ms_open()) { keys[0x88] = keys[0x89] = keys[0x8A] = keys[0x8B] = 0; g_mm.pend_a = g_mm.pend_b = g_mm.hover = 0; g_mm.pressing = 0; exp = -1; return; } }   /* Dec 2: the sensitivity screen has its own mouse (gl_ms_mouse) */
     u32 now = GetTickCount(); keys[0x88] = keys[0x89] = keys[0x8A] = keys[0x8B] = 0; u32 st = g_r ? g_r->pad[57] : 0;
     if (g_mm.pressing) { if (st == 2) seen_busy = 1; if (now - g_mm.tp < 60 && !seen_busy) { keys[g_mm.key] = 1; return; } if (now - g_mm.tp < 30) { keys[g_mm.key] = 1; return; }
         g_mm.pressing = 0; g_mm.tr = now; g_mm.fr = g_mo_frame; return; }
@@ -1643,7 +1644,17 @@ void gl_menu_keys(u8 *keys) {   /* called by bfview.exe's loop: sets the private
         if (on && sig != lastsig) { lastsig = sig; s32 vals[10] = {(s32)(now % 100000), (s32)g_mon, tgt, g_sel_now, (s32)g_sel_steady, exp, (s32)st, key, g_mm.x, g_mm.y}; char tx[160]; u32 q = 0;
             for (int z = 0; z < 10; z++) { s32 vv = vals[z]; if (vv < 0) { tx[q++] = '-'; vv = -vv; } char d[12]; int zz = 0; do d[zz++] = (char)(0x30 + vv % 10); while (vv /= 10); while (zz) tx[q++] = d[--zz]; tx[q++] = 0x20; } tx[q++] = 0x0D; tx[q++] = 0x0A;
             HANDLE fh = CreateFileA("menu_mouse_log.txt", 0x04, 1, 0, 4, 0x80, 0); if (fh != (HANDLE)-1) { DWORD w; WriteFile(fh, tx, q, &w, 0); CloseHandle(fh); } } } }
+/* Dec 2: the pause menu has seven entries (kbmenu_patch.py) but its panel's pictures were made for five: header (192, 113), middle
+   (192, 145)-(448, 285), footer (192, 285)-(472, 317). The middle is drawn 50 px taller and the footer 50 px lower. */
+static void pause_panel(u32 mode, u32 n, f32 *v) {
+    if (mode != 8 || n != 4) return;
+    f32 x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; for (u32 k = 0; k < 4; k++) { f32 *q = v + k * 64; if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
+    #define NEAR_(a, b) ((a) > (b) - 1.6f && (a) < (b) + 1.6f)
+    int mid = NEAR_(x0, 192) && NEAR_(x1, 448) && NEAR_(y0, 145) && NEAR_(y1, 285), foot = NEAR_(x0, 192) && NEAR_(x1, 472) && NEAR_(y0, 285) && NEAR_(y1, 317);
+    #undef NEAR_
+    if (mid || foot) for (u32 k = 0; k < 4; k++) if (foot || v[k * 64 + 1] > 200) v[k * 64 + 1] += 50; }
 static void do_draw_imm(u32 mode, u32 n, f32 *v) {
+    pause_panel(mode, n, v);
     menu_glyph(mode, n, v);
     if (n == 4 && g_r->pad[54]) {   /* Milestone 90: the reticle (a 64x64 quad centred at 320, 192) is scaled about its centre by pad[54] / 1000 (hip fire large, aiming small) */
         f32 x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; for (u32 k = 0; k < 4; k++) { f32 *q = v + k * 64; if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
@@ -1898,6 +1909,80 @@ static void perf_draw(s32 cw, s32 ch) {   /* the panel in the top-left corner (i
     glUniform4f(g_pf_r, x0 / cw * 2.0f - 1.0f, y0 / ch * 2.0f - 1.0f, x1 / cw * 2.0f - 1.0f, y1 / ch * 2.0f - 1.0f);
     glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
 
+/* ---- the sliders of the pause menu's MOUSE SENSITIVITY screen (Dec 2) ----
+   The panel and its labels are the game's (tools\kbmenu_patch.py); the values and the keys are input.c's (ms_screen, the RING slots are
+   described there). Here: three sliders painted into a picture at the window's own resolution (again only when something changed) and
+   laid over the panel, and the mouse. Positions are in the 640x480 frame: panel (85, 60), rows 55 apart, the track from MS_X0 to MS_X1. */
+#define MS_BX 95.0f
+#define MS_BY 132.0f
+#define MS_BW 450.0f
+#define MS_BH 160.0f
+#define MS_X0 225.0f
+#define MS_X1 480.0f
+#define MS_ROW(i) (157.0f + 55.0f * (i))   /* the middle of row i */
+int gl_paused(void) { u32 t = g_r ? g_r->pad[126] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }   /* the pause menu is up (input.c ms_screen) */
+int gl_ms_open(void) { u32 t = g_r ? g_r->pad[121] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }
+static void ms_send(u32 row, u32 val) { static u32 n; if (!n) n = g_r->pad[120] >> 16; n = (n + 1) & 0xFFFF; g_r->pad[120] = n << 16 | row << 8 | val; }
+int gl_ms_mouse(u32 m, u32 wp, s32 cx, s32 cy) {   /* a mouse message while the screen is open: 1 = used */
+    static int drag = -1; if (!gl_ms_open()) { drag = -1; return 0; }
+    if (m != 0x0200 && m != 0x0201 && m != 0x0202 && m != 0x0204) return 0;
+    if (g_scr[2] <= 0 || g_scr[3] <= 0) return 1; f32 x = (cx - g_scr[0]) * 640.0f / g_scr[2], y = (cy - (g_scr[5] - g_scr[1] - g_scr[3])) * 480.0f / g_scr[3]; int row = -1;
+    for (int i = 0; i < 3; i++) if (x >= MS_BX && x <= MS_BX + MS_BW && y >= MS_ROW(i) - 26 && y < MS_ROW(i) + 26) row = i;
+    if (m == 0x0202 || (m == 0x0200 && !(wp & 1))) drag = -1;
+    if (m == 0x0204) { ms_send(255, 0); return 1; }                                           /* right click: back */
+    if (m == 0x0201) { if (x >= 85 && x <= 225 && y >= 386 && y <= 418) { ms_send(255, 0); return 1; }   /* the Accept hint */
+        if (row >= 0) { drag = x >= MS_X0 - 14 ? row : -1; if (drag < 0) ms_send((u32)row, 0); } }
+    if (drag >= 0 && m != 0x0202) { f32 v = 1.0f + (x - MS_X0) * 99.0f / (MS_X1 - MS_X0) + 0.5f; if (v < 1) v = 1; if (v > 100) v = 100; ms_send((u32)drag, (u32)v); }
+    else if (m == 0x0200 && row >= 0 && row != (int)g_r->pad[122]) ms_send((u32)row, 0);      /* the arrow on a row chooses it */
+    return 1; }
+static f32 ms_sqrt(f32 v) { __asm__ volatile("sqrtss %0, %0" : "+x"(v)); return v; }
+static void ms_blend(f32 *d, f32 r, f32 g, f32 b, f32 a) {   /* straight-alpha "over" on one pixel (0..1) */
+    if (a <= 0) return; if (a > 1) a = 1; f32 oa = a + d[3] * (1 - a); f32 k = d[3] * (1 - a); d[0] = (r * a + d[0] * k) / oa; d[1] = (g * a + d[1] * k) / oa; d[2] = (b * a + d[2] * k) / oa; d[3] = oa; }
+static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuffer bound) */
+    static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *font;
+    if (!gl_ms_open() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f, u = sx / sy;   /* the menus fill the window's width; u keeps the knobs round */
+    f32 X0 = g_scr[0] + MS_BX * sx, Y1 = g_scr[1] + g_scr[3] - MS_BY * sy;   /* the picture's left edge and its top (from the window's bottom) */
+    s32 w = (s32)(MS_BW * sx + 0.5f), h = (s32)(MS_BH * sy + 0.5f); if (w < 60 || h < 20 || w > 4000 || h > 2000) return;
+    if (w != W || h != H) {   /* the window changed: new pictures */
+        if (dc) DeleteDC(dc); if (font) DeleteObject(font); if (bm) DeleteObject(bm);
+        W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0);
+        font = CreateFontA(-(s32)(18 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, "Arial"); if (bm) SelectObject(dc, bm); SelectObject(dc, font); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
+        if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
+    if (!bits || !px) return;
+    u32 cur = g_r->pad[122], val[3]; u32 s = cur + 1; for (int i = 0; i < 3; i++) { val[i] = g_r->pad[123 + i]; s = s * 2003 + val[i]; }
+    if (!tex) { glGenTextures(1, &tex); sig = 0; }
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
+    if (s != sig) { sig = s;
+        for (s32 i = 0; i < W * H; i++) bits[i] = 0;
+        for (u32 i = 0; i < 3; i++) { char t[12], *o = pf_num(t, val[i]); TextOutA(dc, (s32)((MS_X1 + 18 - MS_BX) * sx), (s32)((MS_ROW(i) - MS_BY - 10) * sy), t, (int)(o - t)); }
+        GdiFlush();
+        for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {
+            f32 fx = MS_BX + (x + 0.5f) / sx, fy = MS_BY + (y + 0.5f) / sy; s32 i = (s32)((fy - MS_ROW(0) + 27.5f) / 55.0f); if (i < 0) i = 0; if (i > 2) i = 2;
+            f32 dy = fy - MS_ROW(i), p[4] = {0, 0, 0, 0}; int on = (u32)i == cur;
+            if (on && dy > -18 && dy < 18) ms_blend(p, 0.35f, 0.65f, 0.95f, 0.16f);                        /* the chosen row */
+            f32 v = val[i] > 100 ? 100 : val[i] < 1 ? 1 : (f32)val[i], kx = MS_X0 + (v - 1) * (MS_X1 - MS_X0) / 99.0f;
+            f32 nx = fx < MS_X0 ? MS_X0 : fx > MS_X1 ? MS_X1 : fx, d = ms_sqrt((fx - nx) * (fx - nx) * u * u + dy * dy);   /* distance to the track's line */
+            ms_blend(p, 0.45f, 0.68f, 0.85f, (6.0f - d) * sy + 0.5f);                                      /* the track: outline, dark inside, filled up to the knob */
+            f32 in = (5.0f - d) * sy + 0.5f; ms_blend(p, 0.02f, 0.08f, 0.13f, in);
+            if (fx < kx) { f32 sh = 1.0f - (dy + 5.0f) * 0.045f; if (on) ms_blend(p, 0.42f * sh, 0.76f * sh, 1.0f * sh, in); else ms_blend(p, 0.12f * sh, 0.43f * sh, 0.59f * sh, in); }
+            f32 kd = ms_sqrt((fx - kx) * (fx - kx) * u * u + dy * dy), ks = 0.95f - (dy + 10) * 0.018f;             /* the knob */
+            ms_blend(p, 0, 0, 0, ((11.5f - kd) * sy + 0.5f) * 0.6f); ms_blend(p, ks * (on ? 0.95f : 0.6f), ks * (on ? 0.99f : 0.75f), ks * (on ? 1.05f : 0.85f), (10.0f - kd) * sy + 0.5f);
+            { u32 c = bits[y * W + x] >> 8 & 255; if (c) ms_blend(p, on ? 0.84f : 0.6f, on ? 0.93f : 0.82f, 0.98f, c / 255.0f); }
+            u8 *q = px + (y * W + x) * 4; for (int k = 0; k < 4; k++) { f32 z = p[k] > 1 ? 1 : p[k] < 0 ? 0 : p[k]; q[k] = (u8)(z * 255.0f + 0.5f); } }
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, px); }
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
+    X0 = (f32)(s32)X0; Y1 = (f32)(s32)Y1;   /* on whole pixels: sharp */
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+
 static void present_tex(GLuint tex, u32 w, u32 h) {
     static u32 tl, stretch, noaa; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; stretch = GetFileAttributesA("pillarbox.txt") != 0xFFFFFFFF; noaa = GetFileAttributesA("noaa.txt") != 0xFFFFFFFF; }
     if (!g_pprog) {
@@ -1956,6 +2041,7 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     if (g_pprog == 0xFFFFFFFF) {   /* no shader: the old blit, into the 4:3 area */
         glBlitFramebuffer(0, 0, w, h, dx, dy + dh, dx + dw, dy, 0x4000, 0x2601); return; }
     glDisable(0x0B71); glDisable(0x0BE2); glDisable(0x0B44); glDisable(0x0B90); glDisable(0x0BC0); glDisable(0x8037);   /* depth, blend, cull, stencil, alpha test, polygon offset */
+    glBlendEquation(0x8006);   /* ADD, for the overlays below: the game's last draw can leave "reverse subtract" (the performance text turned black) */
     if (!g_present_movie) { g_scr[0] = dx; g_scr[1] = dy; g_scr[2] = dw; g_scr[3] = dh; g_scr[4] = cw; g_scr[5] = ch; }   /* Milestone 103: for mouse clicks */
     glViewport(dx, dy, dw, dh); glUseProgram(g_pprog);
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601);
@@ -1966,6 +2052,7 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     glUniform1i(g_p_tex, 0); glUniform4f(g_p_rcp, 1.0f / w, 1.0f / h, g_present_movie ? (oldmv ? 1.0f : 2.0f) : noaa ? 1.0f : 0.0f, g_present_movie ? sharp * 0.5f : sharp);   /* movies: no FXAA (it softened them); bicubic + light sharpening */
     glBindVertexArray(g_pvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_curp = 0;
     perf_draw(cw, ch);
+    if (!g_present_movie) ms_draw(cw, ch);   /* Dec 2: the mouse sensitivity sliders */
     if (!g_present_movie) {   /* Milestone 101: the hit marker - hitmarker_img.raw (96x96 RGBA) over the reticle for 250 ms after a hit (pad[56]) */
         static GLuint hp, ht; static GLint h_r, h_a, h_t; static u32 hstate;
         u32 hit = g_r->pad[56]; s32 age = (s32)(now - hit);

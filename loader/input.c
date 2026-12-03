@@ -159,6 +159,10 @@ u8 *menu_system(void);
 static u8 *menu_top(void) {   /* the top (most recently opened) menu object, or 0; its name hash is at +0x24 */
     u8 *m = menu_system(); if (!m || !readable(m + 8, 4)) return 0; u8 *sen = *(u8 **)(m + 8); if (!sen || !readable(sen, 12)) return 0;
     u8 *nd = *(u8 **)(sen + 4); if (!nd || nd == sen || !readable(nd, 12)) return 0; u8 *mo = *(u8 **)(nd + 8); return mo && readable(mo, 0x28) ? mo : 0; }
+static int menu_is_open(u32 name) {   /* a menu of this name is open, on top or under others */
+    u8 *m = menu_system(); if (!m || !readable(m + 8, 4)) return 0; u8 *sen = *(u8 **)(m + 8); if (!sen || !readable(sen, 12)) return 0;
+    int k = 0; for (u8 *nd = *(u8 **)sen; nd && nd != sen && k < 16 && readable(nd, 12); nd = *(u8 **)nd, k++) { u8 *mo = *(u8 **)(nd + 8); if (mo && readable(mo, 0x28) && *(u32 *)(mo + 0x24) == name) return 1; }
+    return 0; }
 static int kb_text_ok(u8 *p) {   /* the control's text (string at +0x60) still reads "Load" (the panel's starting text): inline or through a pointer */
     if (!readable(p + 0x60, 0x10)) return 0;
     for (u32 o = 0x60; o < 0x70; o += 2) { u16 *w = (u16 *)(p + o); if (w[0] == 'L' && w[1] == 'o' && w[2] == 'a' && w[3] == 'd') return 1; }
@@ -261,6 +265,61 @@ static void kb_screen(u16 *pb, u8 *an, XSTATE *s) {
         if (!kb_write_text(w)) { kb_find_strings(); if (!kb_write_text(w)) { g_kb_nstr = 0; waiting = 0; out("  [keybinds] no copy of the screen text left to write\r\n"); } }
         (void)ui_set_text; (void)ctl; }
 }
+/* ---- mouse sensitivity (Dec 2, user): LOOK, AIM (right button held) and SCOPE (zoomed in), each 1..100, the MOUSE SENSITIVITY screen
+   of the pause menu ----
+   One scale for all three: 50 = 0.003 radians per pixel. mouse_speed.txt keeps them (one number per line); without it they come from the
+   old files: mouse_sens.txt (look and aim, default 50) and scopesens.txt (the scope's percent of it, default 30).
+   The screen (MS_MENU, tools\kbmenu_patch.py) holds the labels; the viewer draws the sliders (bfgl.c ms_draw) from RING
+   pad[121] = tick | 1 while open, pad[122] = the chosen row, pad[123..125] = the values, and sends the mouse in pad[120]:
+   count << 16 | row << 8 | value (value 0: only choose the row; row 255: close). */
+#define MS_MENU 0x4b42a012u
+s32 g_sens[3] = {50, 50, 15}; static int g_sens_loaded;
+static int file_nums(const char *name, s32 *v, int max) {   /* the first number of each line; returns how many lines had one */
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    HANDLE f = CreateFileA(name, 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return 0;
+    char t[128]; DWORD n = 0; ReadFile(f, t, 127, &n, 0); CloseHandle(f); int k = 0, st = 0; s32 x = 0;   /* st: 0 before the number, 1 in it, 2 after it */
+    for (DWORD i = 0; i <= n && k < max; i++) { char c = i < n ? t[i] : 10;
+        if (c >= '0' && c <= '9' && st < 2) { if (x < 100000) x = x * 10 + c - '0'; st = 1; }
+        else if (c == 10) { if (st) v[k++] = x; st = 0; x = 0; } else if (st == 1) st = 2; }
+    return k; }
+static void sens_load(void) {
+    if (g_sens_loaded) return; g_sens_loaded = 1; s32 v[3];
+    if (file_nums("mouse_speed.txt", v, 3) == 3) for (int i = 0; i < 3; i++) g_sens[i] = v[i];
+    else { if (file_nums("mouse_sens.txt", v, 1) && v[0] > 0) g_sens[0] = g_sens[1] = v[0];
+        s32 pct = 30; if (file_nums("scopesens.txt", v, 1) && v[0] > 0) pct = v[0]; g_sens[2] = g_sens[0] * pct / 100; }
+    for (int i = 0; i < 3; i++) { if (g_sens[i] < 1) g_sens[i] = 1; if (g_sens[i] > 1000) g_sens[i] = 1000; }   /* (a larger number written by hand works; the slider ends at 100) */
+    out("  mouse sensitivity: look "); dec(g_sens[0]); out(" aim "); dec(g_sens[1]); out(" scope "); dec(g_sens[2]); out("\r\n"); }
+static void sens_save(void) {
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI WriteFile(HANDLE, const void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    static const char *const nm[3] = {" # look", " # aim (right mouse button)", " # scope"}; char t[128]; u32 q = 0;
+    for (int i = 0; i < 3; i++) { u32 v = (u32)g_sens[i]; char d[12]; int z = 0; do d[z++] = (char)(0x30 + v % 10); while (v /= 10); while (z) t[q++] = d[--z]; for (const char *l = nm[i]; *l; l++) t[q++] = *l; t[q++] = 13; t[q++] = 10; }
+    HANDLE f = CreateFileA("mouse_speed.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return; DWORD w; WriteFile(f, t, q, &w, 0); CloseHandle(f);
+    out("  [sens] saved: look "); dec(g_sens[0]); out(" aim "); dec(g_sens[1]); out(" scope "); dec(g_sens[2]); out("\r\n"); }
+static void ms_screen(u16 *pb, u8 *an, XSTATE *s) {
+    static int cur, open, dirty, closing, held_dir; static u32 close_until, t_press, t_rep, seq, t_dirty; static int need_release;
+    u32 now = GetTickCount(); u32 *pd = gpu_pad(); if (!pd) return;
+    pd[126] = menu_is_open(0xfdcd29b4u) ? now | 1 : 0;   /* the pause menu (or a screen over it): the viewer keeps the mouse arrow hidden (user), except on the sensitivity screen */
+    int dir = (*pb & 1) || s->ly > 16000 ? 1 : (*pb & 2) || s->ly < -16000 ? 2 : (*pb & 4) || s->lx < -16000 ? 3 : (*pb & 8) || s->lx > 16000 ? 4 : 0;
+    int go = an[0] > 64 || an[1] > 64 || (*pb & 0x30);   /* A, B (Esc), START (Enter), BACK */
+    #define MS_CLEAR { *pb = 0; for (int i_ = 0; i_ < 8; i_++) an[i_] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
+    if (now < close_until) { MS_CLEAR an[0] = 255; return; }   /* the A press that closes the panel */
+    u8 *mo = menu_top(); if (!mo || *(u32 *)(mo + 0x24) != MS_MENU) {
+        if (open) { open = 0; closing = 0; pd[121] = 0; if (dirty) { dirty = 0; sens_save(); } }
+        return; }
+    if (!open) { open = 1; cur = 0; closing = 0; dirty = 0; need_release = 1; held_dir = 0; seq = pd[120] >> 16; out("  [sens] screen opened\r\n"); }
+    if (need_release) { if (!go && !dir) need_release = 0; go = dir = 0; }
+    u32 rq = pd[120]; if (rq >> 16 != seq) { seq = rq >> 16; u32 row = rq >> 8 & 255, val = rq & 255;   /* the mouse */
+        if (row == 255) closing = 1; else if (row < 3) { cur = (int)row; if (val && val <= 100 && g_sens[cur] != (s32)val) { g_sens[cur] = (s32)val; dirty = 1; t_dirty = now; } } }
+    if (go) closing = 1;
+    if (closing && !go) { closing = 0; close_until = now + 150; }   /* once the key is up: held, it would go on into the pause menu */
+    int step = 0; if (dir != held_dir) { held_dir = dir; t_press = t_rep = now; step = dir != 0; } else if (dir > 2 && now - t_press > 350 && now - t_rep >= 35) { t_rep = now; step = 1; }   /* left / right repeat while held */
+    if (step && dir == 1) cur = cur ? cur - 1 : 2; if (step && dir == 2) cur = cur < 2 ? cur + 1 : 0;
+    if (step && dir > 2) { s32 v = g_sens[cur]; if (v > 100) v = 100; v += dir == 4 ? 1 : -1; if (v < 1) v = 1; if (v > 100) v = 100; if (v != g_sens[cur]) { g_sens[cur] = v; dirty = 1; t_dirty = now; } }
+    if (dirty && now - t_dirty > 700) { dirty = 0; sens_save(); }
+    pd[122] = (u32)cur; for (int i = 0; i < 3; i++) pd[123 + i] = (u32)g_sens[i]; pd[121] = now | 1;
+    MS_CLEAR
+    #undef MS_CLEAR
+}
 static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) {
     menu_probe();
     pc_read(); PCSTATE p = g_pc; int have = g_pc_ok;   /* from the viewer */
@@ -295,11 +354,7 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) {
            left trigger (grenade). Speed is measured over at least 15 ms so the game's several reads per frame agree; a
            moving mouse starts past the game's dead zone so slow movements still turn. */
         int view_mouse(s32 *, s32 *); s32 mx, my;
-        static s32 sens = -1;   /* loader\mouse_sens.txt: a number, default 50 (higher = faster) */
-        if (sens < 0) { IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
-            sens = 50; HANDLE f = CreateFileA("mouse_sens.txt", 0x80000000, 1, 0, 3, 0x80, 0);
-            if (f != (HANDLE)-1) { char t[16]; DWORD n = 0; ReadFile(f, t, 15, &n, 0); CloseHandle(f); s32 v = 0, any = 0; for (DWORD k = 0; k < n; k++) if (t[k] >= 0x30 && t[k] <= 0x39) { v = v * 10 + t[k] - 0x30; any = 1; } else if (any) break; if (any && v > 0) sens = v; }
-            out("  mouse sensitivity "); dec(sens); out("\r\n"); }
+        sens_load(); s32 sens = g_sens[0];   /* Dec 2: mouse_speed.txt, the sliders in the pause menu */
         static s32 lx, ly, init; static s64 lt; static short srx, sry;
         g_mouse_on = view_mouse(&mx, &my);
         if (g_mouse_on) {
@@ -310,7 +365,7 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) {
                 lx = mx; ly = my; lt = now;
                 #define STICK(v) (short)((v) == 0 ? 0 : (v) > 0 ? ((v) * sens + 7000 > 32767 ? 32767 : (v) * sens + 7000) : ((v) * sens - 7000 < -32767 ? -32767 : (v) * sens - 7000))
                 srx = STICK(vx); sry = STICK(-vy); }
-            (void)srx; (void)sry; extern s32 g_mouse_sens; g_mouse_sens = sens;   /* aiming is direct now (mouse_apply), not through the stick */
+            (void)srx; (void)sry; /* aiming is direct now (mouse_apply), not through the stick */
             if (key(0x01)) an[7] = 255;   /* left button: fire */
             if (key(0x04)) an[6] = 255;   /* middle button: grenade (right button = aim mode, in mouse_apply) */
         } else { init = 0; srx = sry = 0; }
@@ -362,6 +417,7 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) {
             int view_key(int); static u32 tshot; if (g_mouse_on && view_key(0x01)) tshot = GetTickCount();
             int shooting = tshot && GetTickCount() - tshot < 500;
             { int lock_mode_ext(void); g_sprinting = kb_key(KB_SPRINT) && moving && !(g_mouse_on && g_aiming) && !shooting && !lock_mode_ext(); } } }   /* no sprint during a special (it shook the lock-on view) */
+    ms_screen(&b, an, s);   /* Dec 2: the MOUSE SENSITIVITY screen */
     kb_screen(&b, an, s);   /* Milestone 96: the KEY BINDINGS screen owns the keyboard while it is open */
     {   /* testing aid: while loader\auto_press.txt exists, START + A are tapped for 0.2 s every 4 s */
         static u32 t_chk, on; u32 t = GetTickCount();
@@ -424,7 +480,7 @@ void *g_player_char; u32 g_mouse_on, g_lock_hits, g_lock_calls;
    last frame become the turn input (+0x5F8 = angle / (turn speed +0x7EC x frame time); Character_UpdateTurning applies
    turn speed x input x dt) and the pitch (+0x5F4, clamped to +-60 degrees like Character_SetAimPitch). The mouse no
    longer drives the right stick. g_yaw_sign / g_pitch_sign: directions (from the mousetest.txt calibration). */
-s32 g_yaw_sign = -1, g_pitch_sign = 1;   /* calibrated: stick right turned -2690 mrad, mouse right (sign 1) +1237 */ s32 g_mouse_sens = 50; u32 g_mt_active;
+s32 g_yaw_sign = -1, g_pitch_sign = 1;   /* calibrated: stick right turned -2690 mrad, mouse right (sign 1) +1237 */ u32 g_mt_active;
 volatile s32 g_fake_dx, g_fake_dy;   /* mousetest.txt: simulated movement */
 /* weapon pose while sprinting (Milestone 93): the game has its own sprint motion, MT_DASH (8), next to MT_RUN (34). While the
    player sprints (Left Shift), a running player is switched to DASH, and back to RUN when the sprint ends, through
@@ -537,16 +593,13 @@ void mouse_apply(u8 *c) {
         { s32 adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy; if (adx + ady > 3) { extern u32 g_mouse_move_t; g_mouse_move_t = GetTickCount(); } }   /* mouse input stops the lock */
         u8 *lock_target(void); if (!off0 && lock_target()) { g_yaw_own = 0; g_yaw_off = 0;
             dx = 0; dy = 0; } }   /* locked: the mouse only swipes; the camera turns to the target (cam_build) and Flint follows it (below) */   /* locked: the game's own lock turns Flint (ours on top of it was choppy); the camera follows her */   /* opt-in (locksteer.txt): taking the mouse made aiming choppy */   /* locked: the mouse only swipes; Flint and the camera are steered at the target below */   /* a chosen target: Flint is steered at it below (the mouse only swipes) */   /* (zoomed: the camera follows the lock's aim, not its own zoom yaw) */   /* locked on: the game steers the aim; our pitch and turn fought it (screen shake). nolocksteer.txt = off */
-    float k = (float)g_mouse_sens * 0.00006f;   /* radians per pixel: 0.003 at the default 50 */
+    int view_key(int); int srow = scoped() ? 2 : view_key(0x02) ? 1 : 0;   /* Dec 2: look, aim (right button) and scope have their own speeds (the pause menu's sliders) */
+    float k = (float)g_sens[srow] * 0.00006f;   /* radians per pixel: 0.003 at 50 */
     {   /* Milestone 93: slower turning while sprinting (sprintsens.txt: percent, default 50) */
         extern u32 g_sprinting; static u32 pct = 50, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; pct = 50; HANDLE f = CreateFileA("sprintsens.txt", 0x80000000, 1, 0, 3, 0x80, 0);
             if (f != (HANDLE)-1) { char s[8] = {0}; DWORD n = 0; ReadFile(f, s, 7, &n, 0); CloseHandle(f); u32 v = 0; for (DWORD i = 0; i < n && s[i] >= 0x30 && s[i] <= 0x39; i++) v = v * 10 + (s[i] - 0x30); if (v) pct = v; } }
         { extern u32 g_sprint_pct; g_sprint_pct = pct; } if (g_sprinting) k *= (float)pct * 0.01f;
         { static u32 tl2; u32 n2 = GetTickCount(); if (g_sprinting && n2 - tl2 > 3000) { tl2 = n2; out("  [sens] sprinting: mouse x"); dec(pct); out("%\r\n"); } } }
-    {   /* Dec 1 (user): much slower mouse while zoomed in with a scope (scopesens.txt: percent, read every second; default 30) */
-        static u32 spct = 30, tls; u32 nw = GetTickCount(); if (nw - tls > 1000) { tls = nw; spct = 30; HANDLE f = CreateFileA("scopesens.txt", 0x80000000, 1, 0, 3, 0x80, 0);
-            if (f != (HANDLE)-1) { char s[8] = {0}; DWORD n = 0; ReadFile(f, s, 7, &n, 0); CloseHandle(f); u32 v = 0; for (DWORD i = 0; i < n && s[i] >= 0x30 && s[i] <= 0x39; i++) v = v * 10 + (s[i] - 0x30); if (v) spct = v; } }
-        if (scoped()) { k *= (float)spct * 0.01f; static u32 tl3; if (nw - tl3 > 3000) { tl3 = nw; out("  [sens] scoped: mouse x"); dec(spct); out("%\r\n"); } } }
     /* aim mode (Milestone 87): right button held = the game's zoom (Character_DoAction 16 = zoom in one level, 19 = zoom
        out; zoom level at +0x7A8; weapons without a scope have none) and a slower mouse */
     { int view_key(int); extern u32 g_aiming; static u32 fa, tfa; u32 nf = GetTickCount(); if (nf - tfa > 1000) { tfa = nf; fa = fattr_cached("forceaim.txt") != 0xFFFFFFFF; } g_aiming = view_key(0x02) || fa; }   /* forceaim.txt: test */   /* right button: our aim state (camera, see view_adjust) */
