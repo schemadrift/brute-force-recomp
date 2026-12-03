@@ -1718,6 +1718,10 @@ static void hud_move(f32 *v, u32 n, u32 stride, u32 mode) {
             if (x0 >= 40 && x1 <= 205 && y0 >= 280 && y1 <= 452) { dx = -45; dy = 38; }        /* radar (x 55-185, y 300-430): into the bottom-left corner */
             else if (x0 >= 40 && x1 <= 310 && y0 >= 25 && y1 <= 99) { dx = -50; dy = -28; }    /* health / energy bars and their frame (x 63-275, y 38-80; the end cap's quad reaches past x 300): into the top-left corner */
             if (x1 - x0 > 600 && y1 - y0 > 450) dx = dy = 0;   /* never a full-screen pass */
+            if ((dx != 0 || dy != 0) && n == 4 && ((K(0x1B0C) >> 30) & 1)) {   /* text stays (Dec 2): the SQUAD KILLED screen keeps the camera running, and its letters in the radar's area were moved ("DNA Se|quences"). The radar and the health bars hold no letters (256x512 fonts); a button icon (128x256 sheet) stays when letters are in that area too */
+                static u32 tlet; TI ft; if (tex_info(0, &ft)) {
+                    if (ft.w == 256 && ft.h == 512) { tlet = GetTickCount() | 1; dx = dy = 0; }
+                    else if (ft.w == 128 && ft.h == 256 && tlet && (s32)(GetTickCount() - tlet) < 200) dx = dy = 0; } }
             g_hud_corner = dx != 0 || dy != 0;   /* radar / health: pinned to the left edge by hud_squeeze */
             if (dx != 0 || dy != 0) for (u32 k = 0; k < n; k++) { HV(k, 0) += dx / hs; HV(k, 1) += dy / hs; }
             (void)mode;

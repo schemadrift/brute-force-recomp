@@ -307,6 +307,8 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   no blend, 640x480 target) into a 16x16 depth FBO with culling off; probe_flip reads it back via PBOs -> pad[80] distance,
   pad[81] counter; cam_collide stops the camera 0.3 m in front (in at once, out over ~1/3 s). nocamcollide.txt = off.
   (The world raycast 0xDDD10 never hit walls from the camera: Milestone 94 is superseded.)
+- HUD corner move and text (Dec 2): the SQUAD KILLED screen keeps the player camera running (pad[55] says gameplay), so hud_move shifted
+  its letters in the radar area ("DNA Se|quences", "Clone Squad"). hud_move now skips font quads (256x512) and icon quads next to them.
 - Milestone 103 (mouse in the menus, works): silver arrow cursor (bfview.c make_arrow); hovering an option highlights it, left click
   = A, right click = B. bfgl.c menu_glyph/menu_flip find the options each frame from the font quads (256x512 fonts; unselected
   colour 30,110,150, selected 215,236,251; lines touching/overlapping = one option); gl_menu_keys steps the game's selection with
