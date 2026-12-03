@@ -2015,6 +2015,7 @@ static struct {
     long long t0, last_call; u32 lastsum; char name[48]; char path[600]; HANDLE th;
     volatile u32 state, stop, eos, fin; volatile long long ts[HM_SLOTS]; volatile u32 full[HM_SLOTS];   /* shared with the worker */
     u8 *buf[HM_SLOTS]; u32 bcap; volatile u32 w, h, stride; volatile u32 ndec; u32 nshow;
+    volatile u32 target_ms, seek_ms; long long cur_ts; u32 last_seek;   /* Dec 1: catching up after the game's movie jumps ahead */
 } g_hm;
 static DWORD WINAPI hm_worker(void *arg) {
     (void)arg; g_mf.coinit(0, 0);
@@ -2039,11 +2040,15 @@ static DWORD WINAPI hm_worker(void *arg) {
     QueryPerformanceCounter(&tq1); hm_log("ms to set up the decoder ", 0, (s32)((tq1 - tq0) * 1000 / tqf));
     u32 wi = 0;
     while (!g_hm.stop) {
+        if (g_hm.seek_ms) {   /* Dec 1: the game's movie is far ahead: jump (to the keyframe before; older frames are skipped below) */
+            u32 s = g_hm.seek_ms; g_hm.seek_ms = 0; static const MGUID gnull; struct { u16 vt, r1, r2, r3; long long v; } pv = {20 /* VT_I8 */, 0, 0, 0, (long long)s * 10000};
+            s32 r = ((s32 (__stdcall *)(void *, const MGUID *, const void *))COMF(rd, 8))(rd, &gnull, &pv); hm_log("seek to ms ", 0, r < 0 ? r : (s32)s); }
         u32 k = wi % HM_SLOTS; if (g_hm.full[k]) { Sleep(1); continue; }
         u32 si = 0, fl = 0; long long ts = 0; void *smp = 0;
         hr = ((s32 (__stdcall *)(void *, u32, u32, u32 *, u32 *, long long *, void **))COMF(rd, 9))(rd, 0xFFFFFFFC, 0, &si, &fl, &ts, &smp);
         if (hr < 0 || (fl & 2)) { if (smp) ((u32 (__stdcall *)(void *))COMF(smp, 2))(smp); g_hm.eos = 1; break; }
         if (!smp) continue;
+        if (ts / 10000 + 34 < (long long)g_hm.target_ms) { ((u32 (__stdcall *)(void *))COMF(smp, 2))(smp); continue; }   /* already past: not copied (fast catch-up) */
         void *buf = 0; if (((s32 (__stdcall *)(void *, void **))COMF(smp, 41))(smp, &buf) >= 0 && buf) {
             u8 *d = 0; u32 mx = 0, cl = 0; if (((s32 (__stdcall *)(void *, u8 **, u32 *, u32 *))COMF(buf, 3))(buf, &d, &mx, &cl) >= 0 && d) {
                 { static u32 nf; if (nf++ < 3) { hm_log("decoded bytes ", 0, (s32)cl); hm_log("expected bytes ", 0, (s32)need); hm_log("stride ", 0, (s32)st); } }
@@ -2088,7 +2093,7 @@ static int hm_start(void) {   /* starts the worker on loader\hdmovies\<name>.mp4
     const char *mid = "hdmovies\\"; for (u32 k = 0; mid[k]; k++) p[n++] = mid[k]; for (u32 k = 0; g_hm.name[k] && n < 590; k++) p[n++] = g_hm.name[k];
     p[n++] = '.'; p[n++] = 'm'; p[n++] = 'p'; p[n++] = '4'; p[n] = 0;
     if (GetFileAttributesA(p) == 0xFFFFFFFF) { hm_log("no HD file: ", p, 0); return 0; }
-    g_hm.stop = 0; g_hm.eos = 0; g_hm.fin = 0; g_hm.ri = 0; g_hm.have = 0; for (int k = 0; k < HM_SLOTS; k++) g_hm.full[k] = 0;
+    g_hm.stop = 0; g_hm.eos = 0; g_hm.fin = 0; g_hm.ri = 0; g_hm.have = 0; g_hm.cur_ts = 0; g_hm.target_ms = 0; g_hm.seek_ms = 0; g_hm.last_seek = 0; for (int k = 0; k < HM_SLOTS; k++) g_hm.full[k] = 0;
     g_hm.state = 1; g_hm.th = CreateThread(0, 0, hm_worker, 0, 0, 0); if (!g_hm.th) { g_hm.state = 0; return 0; } return 1; }
 static int hm_gl(void) {   /* the GL side at the movie's size: Y / UV textures, the RGB target and the converting program */
     u32 w = g_hm.w, h = g_hm.h;
@@ -2136,7 +2141,29 @@ static GLuint hd_movie_frame(u32 sum) {   /* called for every CPU-written screen
         else if (g_hm.state == 2 && hm_gl()) {
             if (!g_hm.t0 && sum != g_hm.lastsum) { g_hm.t0 = t; hm_log("clock started", 0, 0); }
             if (g_hm.t0) {
-                long long el = (t - g_hm.t0) * 10000000 / qf; int got = -1;
+                long long el = (t - g_hm.t0) * 10000000 / qf; int got = -1, hd_hold = 0;
+                {   /* Dec 1: follow the game's own Bink frame. A briefing's HD picture ran ~3 s behind its sound: the game drew no movie
+                       frame for ~3 s while loading (the original skips ahead to its sound; a clock started at the first picture cannot).
+                       The game's BINK struct (Width 640, Height 480, Frames, FrameNum, LastFrameNum, FrameRate 2997, FrameRateDiv 100) is
+                       found in Xbox memory; of several matches (a closed movie's struct can linger) the one whose FrameNum moves is used.
+                       The HD time is then that frame's. oldhdclock.txt (read every second) = the clock only. */
+                    static u32 bk_seq = 0xFFFFFFFF, bk_off, bk_next, nc, cand[8], cval[8], oldclk, tclk, tries;
+                    if (now - tclk > 1000) { tclk = now; oldclk = GetFileAttributesA("oldhdclock.txt") != 0xFFFFFFFF; }
+                    if (bk_seq != g_hm.seq) { bk_seq = g_hm.seq; bk_off = 0; bk_next = 0; nc = 0; tries = 0; }
+                    if (!bk_off && !oldclk && tries < 150 && now - bk_next < 0x80000000u) { bk_next = now + 60;   /* ~9 s of tries (a scan is ~15 ms) */
+                        if (++tries == 150) hm_log("Bink frame counter NOT found: clock only", 0, (s32)nc);
+                        u32 m = 0; const u32 *w = (const u32 *)g_mem;
+                        for (u32 i = 0; i + 8 < 0x4000000 / 4 && m < 8; i++) if (w[i] == 640 && w[i + 1] == 480 && w[i + 5] == 2997 && w[i + 6] == 100 && w[i + 3] <= w[i + 2] && w[i + 2] >= 10 && w[i + 2] < 100000) {
+                            u32 o = i * 4; for (u32 c = 0; c < nc; c++) if (cand[c] == o && cval[c] != w[i + 3]) { bk_off = o; hm_log("Bink frame counter found at ", 0, (s32)o); break; }
+                            if (bk_off) break; m++; }
+                        if (!bk_off) { nc = 0; for (u32 i = 0; i + 8 < 0x4000000 / 4 && nc < 8; i++) if (w[i] == 640 && w[i + 1] == 480 && w[i + 5] == 2997 && w[i + 6] == 100 && w[i + 3] <= w[i + 2] && w[i + 2] >= 10 && w[i + 2] < 100000) { cand[nc] = i * 4; cval[nc] = w[i + 3]; nc++; } } }
+                    if (bk_off && !oldclk) { const u32 *b = (const u32 *)(g_mem + bk_off);
+                        if (b[0] == 640 && b[1] == 480 && b[5] == 2997 && b[6] == 100 && b[3] >= 1 && b[3] <= b[2]) {
+                            long long fe = (long long)(b[3] - 1) * 333667;   /* 29.97 frames/s in 100 ns units */
+                            { static u32 nd; if (nd++ % 120 == 0) hm_log("ms clock minus Bink frame time ", 0, (s32)((el - fe) / 10000)); }
+                            el = fe; }
+                        else bk_off = 0; }
+                    hd_hold = !bk_off && !oldclk && tries < 150; }   /* Dec 1: no HD frame until the Bink frame is known (it played from the start, then jumped) */
                 {   /* Nov 28 A/V sync: the game's sound reaches the speakers late by the shared ring's fill + the 4 x 20 ms output buffers + ~30 ms in the
                        driver, so the HD picture runs that much behind the clock (smoothed). hdavsync.txt (ms, read every second, may be negative) adds to it. */
                     static float lat = -1; static s32 extra; static u32 tx; if (now - tx > 1000) { tx = now; extra = 0; HANDLE fh = CreateFileA("hdavsync.txt", 0x80000000, 1, 0, 3, 0x80, 0);
@@ -2144,16 +2171,23 @@ static GLuint hd_movie_frame(u32 sum) {   /* called for every CPU-written screen
                     float now_lat = (float)g_aud_fill * 1000.0f / 48000.0f + 80.0f + 30.0f; if (lat < 0) lat = now_lat; else lat += (now_lat - lat) * 0.05f;
                     el -= (long long)((lat + (float)extra) * 10000.0f);
                     { static u32 nl2; if (nl2++ < 1) hm_log("A/V delay ms ", 0, (s32)(lat + (float)extra)); } }
-                for (int i = 0; i < HM_SLOTS; i++) { u32 k = g_hm.ri % HM_SLOTS; if (!g_hm.full[k]) break;
+                {   /* Dec 1: after the game's movie jumps ahead (a loading pause), decoding every skipped frame looked like fast-forward:
+                       far behind (> 1.5 s) the decoder seeks; until the HD picture is within 0.2 s, the game's own frame is shown */
+                    g_hm.target_ms = el > 0 ? (u32)(el / 10000) : 0;
+                    long long newest = -1; for (int i = 0; i < HM_SLOTS; i++) if (g_hm.full[i] && g_hm.ts[i] > newest) newest = g_hm.ts[i];
+                    if (newest < g_hm.cur_ts) newest = g_hm.cur_ts;
+                    if (el - newest > 15000000 && now - g_hm.last_seek > 1000 && !g_hm.seek_ms) { g_hm.last_seek = now; g_hm.seek_ms = (u32)(el / 10000) + 300; } }
+                if (!hd_hold) for (int i = 0; i < HM_SLOTS; i++) { u32 k = g_hm.ri % HM_SLOTS; if (!g_hm.full[k]) break;
                     if (g_hm.ts[k] > el && (got >= 0 || g_hm.have)) break;   /* not due yet (the very first frame is taken at once) */
                     if (got >= 0) g_hm.full[got] = 0; got = (int)k; g_hm.ri++; }   /* the newest frame that is due; older ones are dropped */
-                if (got >= 0) { hm_upload((u32)got); g_hm.full[got] = 0; g_hm.have = 1; g_hm.nshow++; }
+                if (got >= 0) { g_hm.cur_ts = g_hm.ts[got]; hm_upload((u32)got); g_hm.full[got] = 0; g_hm.have = 1; g_hm.nshow++; }
                 { static long long tr; static u32 nr; if (!tr) tr = t; if ((t - tr) * 1000 / qf >= 2000 && nr < 12) { nr++; hm_log("per 2 s: decoded ", 0, (s32)g_hm.ndec); hm_log("per 2 s: shown ", 0, (s32)g_hm.nshow);
                     hm_log("ms behind (clock - newest decoded) ", 0, (s32)((el - g_hm.ts[(g_hm.ri + HM_SLOTS - 1) % HM_SLOTS]) / 10000)); g_hm.ndec = 0; g_hm.nshow = 0; tr = t; } }
                 if (g_hm.eos && g_hm.fin && !g_hm.full[g_hm.ri % HM_SLOTS]) {   /* the end: only menu movies loop (others: back to the game's own screens) */
                     int menu = (g_hm.name[0] | 0x20) == 'm' && (g_hm.name[1] | 0x20) == 'e' && (g_hm.name[2] | 0x20) == 'n' && (g_hm.name[3] | 0x20) == 'u';
                     hm_close(); hm_log("HD movie ended", 0, menu); if (menu && hm_start()) g_hm.t0 = t; else { g_hm.name[0] = 0; QueryPerformanceCounter(&g_hm.last_call); return 0; } }
-                res = g_hm.have ? g_hm.tex : 0; } } }
+                res = !hd_hold && g_hm.have && el - g_hm.cur_ts < 2000000 ? g_hm.tex : 0;   /* > 0.2 s behind: the game's own frame (Dec 1) */
+                { static u32 nb; if (g_hm.have && !res && nb++ < 20) hm_log("HD behind, showing the original; ms ", 0, (s32)((el - g_hm.cur_ts) / 10000)); } } } }
     { static u32 ns; if (res && ns++ < 1) hm_log("showing HD frames", 0, 0); }
     QueryPerformanceCounter(&g_hm.last_call);   /* measured from the END of this call (the first decode is slow) */
     return res; }

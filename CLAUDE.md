@@ -234,6 +234,20 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   hit scenery 20-58 m away). zt_refresh() re-aims each steered ray at the locked character's current body_center (g_zT_char, up to 1 s,
   while alive; not when scoped). stalelock.txt = old. A/B against the Nov 21 code (git 96519ba input.c) missed the same way, so it was
   not caused by the Nov 23 changes. Special-shot log lines ([specialshot], [lockshot], [lockray]) now go up to 3,000 per run.
+  FLINT'S LOCK, REAL ENEMY LIST (Dec 2, user: "both fixed"): log of a missing session: 94 of 94 special shots had no target. The "targeting
+  object +0x5D0" is really the second pistol's own target (weapon +0x360, set by 0x22DC60 at the trigger, cleared on release), the g_cand list was
+  empty, and any mouse movement dropped the lock for 0.4 s. Now en_scan() reads the game's own data, as its turret code 0x229AE0 does: world
+  (character +8) lists +0x68 / +0x74 (next at +0, object +0xC), dead = +0x70 bit 0, alignment = vfunc 0x9C of the part at +0x1B4, enemy = byte table
+  0x3FFD80[theirs * 10 + ours], line of sight = visibility records (world +0x1F8: +4..+8, 0x1C each, pair +8 / +0x10, flag +0x14 bit 0). shot_target()
+  picks per shot, whatever the mouse does: the camera lock, else the visible enemy nearest the crosshair, the last one keeping a 10 degree head start.
+  The camera lock keeps its mouse rule but uses the same list. A learned lock-on character no longer needs a fresh type-16 object. Log: [enemies],
+  [lockray]. oldenemies.txt = the old way.
+  Same day, second round (user: "most hit but the camera is a bit shaky", "other characters are getting the aim bot"): (1) lock_mode now asks the game
+  whose special it is: character type (+0xC) +0x324 = combat skill, 2 = CSKILL_FLINT (enum 0x3BD810, factory 0x12E590); the learning is gone
+  (oldskill.txt = old). (2) The shake was a sawtooth: the lock camera swung up to 0.29 rad off Flint (who did not follow), the lock dropped for a
+  frame, the view snapped back. Now short drops are bridged 0.3 s (nolockhold.txt), the turn is a critically damped spring, and at the lock's end the
+  camera keeps its direction while Flint turns to it (g_hand_on; nohandover.txt). Log: [lockdrop], [lockgap]. (3) Rays are steered / logged only when
+  weapon_owner() is the player (squad-mates within 3 m were steered). [lockray] misses print the target's distance, aim point offset and speed.
   HD MOVIES (Nov 28, user: "looks good"): all 40 Bink movies are 640x480 (the mission-start "flyover" M05_CS1 is one: a frame capture
   showed no GPU draws). tools\hdmovies.py: ffmpeg decode -> Real-ESRGAN x4 (toolsealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   0.2 s/frame) -> 50/50 average (the user's pick: x4plus alone sharpens the source's stair-steps) -> 1920x1440 -> h264_nvenc ->
@@ -244,6 +258,11 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   A warm-up thread decodes one frame at boot (the first open took ~2 s). Lessons: decoding on the viewer thread stalled the game (choppy,
   no sound); the "movie stopped" gap must be measured from the end of a call; only menu* movies loop. hd_log.txt; nohdmovies.txt = off.
   Movies still use the bicubic present path (oldmovie.txt = bilinear) when no HD file exists.
+  Dec 1 (user: "looks right"): briefings ran ~2.75 s behind their sound (the game draws no movie frame while loading; its Bink skips
+  ahead to the sound). Now the HD time = the game's own Bink frame: its BINK struct (640, 480, Frames, FrameNum, LastFrameNum, 2997,
+  100) is found in Xbox memory, the match whose FrameNum moves (log "Bink frame counter found"; oldhdclock.txt = clock only). Over
+  1.5 s behind, the worker seeks (IMFSourceReader::SetCurrentPosition, vtable 8) and skips past frames; until within 0.2 s the
+  game's own frame shows (decoding every missed frame looked like fast-forward). hdavsync.txt is 0 again.
   PROJECTILE HIT MARKERS (Nov 28, user: "working now"): energy weapons fire projectiles (Milestone 7), never the bullet rays. Hits go
   through Projectile_RecordHit (0x224320, stdcall 6: projectile, physics body; body +0x9C -> {kind 0/1, object}); its 5 call sites go to
   rhit_wrap. Projectile +0x44 is a handle, NOT the shooter, and no field holds one, so the player's projectiles are tracked: palloc_wrap on
