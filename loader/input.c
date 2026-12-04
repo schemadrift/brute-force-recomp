@@ -725,6 +725,7 @@ void mouse_apply(u8 *c) {
             *(float *)(c + 0x434) = h; *(float *)(c + 0x4A0) = h; } }
 }
 void input_report(void) { u8 *c = (u8 *)g_player_char; out("  [aim] player "); hex((u32)c); out(" mouse "); dec(g_mouse_on); out(" lock calls "); dec(g_lock_calls); out(" neutralized "); dec(g_lock_hits);
+    if (c && (!readable(c, 0x800) || !readable(*(u8 **)(c + 0xC), 0x2D4))) c = 0;   /* Dec 3: after a match the character is gone and its type pointer was 0xFFFFFFFF: crash in the menu */
     if (c) { out(" +638 "); hex(*(u32 *)(c + 0x638)); out(" +604 "); hex(*(u32 *)(c + 0x604));
         float ts = *(float *)(c + 0x7EC), tr = 0, fr = *(float *)(c + 0x7DC); u8 *ty = *(u8 **)(c + 0xC); if ((u32)ty > 0x10000) tr = *(float *)(ty + 0x2D0);
         out(" turnspeed x1000 "); dec((u32)(s32)(ts * 1000)); out(" type turn x1000 "); dec((u32)(s32)(tr * 1000)); out(" friction x1000 "); dec((u32)(s32)(fr * 1000));

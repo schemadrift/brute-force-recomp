@@ -325,7 +325,14 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   with 2 real PCs worked on Dec 3 (v0.106, ~12 s in M05, then both back in the menu; why it ended is not known). Network objects: game net = [0x46995C] (+0x24 count, +0x28 found sessions), handler 0x1EF990.
 - Dec 3 (first online match, friend's log): the mouse did not turn the joining player. CharacterType_HandlePlayerInput runs for every player of the match on
   every PC ([cap] showed mouse_apply twice per camera frame), so g_player_char was the last one handled and the mouse went to the first. input.c move_mine: only
-  the player bound to a controller on this PC ([players] log lines). Tested in single player only; whether the mouse turn reaches the other PC is untested.
+  the player bound to a controller on this PC ([players] log lines). Second match (v0.107): both logs show each PC turning its own player; nobody has confirmed yet that the other PC shows it.
+- Dec 3 (second online match, v0.107): the friend's game crashed after ~12 s of play in XNet's heap free (0x34C71B, broken free list). Probable cause (not
+  proven): raising IRQL did nothing, so DPCs on the ticker thread ran at the same time as XNet code on the game thread. Level 2 is now a real lock
+  (kernel.c dpc_enter/dpc_leave; DPCs, the network interrupt and KeSynchronizeExecution take it first, then g_isr_lock; taken over after 1 s with an
+  "[irql]" log line). The "[net] frames sent" log line shows raises and waits. The host's game then crashed in input_report on a freed character: checked now.
+  Local test: netplay.txt "join 127.0.0.1:34600" + a fake host sending 1,000 replies/s. The menu's network work runs right after the ticker wakes the game, so
+  nothing overlaps (waits 0) unless random delays are added before the raise. With them: lock off, ~16,000 overlaps in 9 min, NO crash (the friend's crash was
+  not reproduced); lock on, ~6,000 waits, no takeover, no lost packets. A real match with the lock is still to be tested.
   bfcore.c keeps the last session's log as bfloader_prev.log (bfloader.exe, the old v0 loader, had overwritten the host's log; moved to loader\old).
 - HUD corner move and text (Dec 2): the SQUAD KILLED screen keeps the player camera running (pad[55] says gameplay), so hud_move shifted
   its letters in the radar area ("DNA Se|quences", "Clone Squad"). hud_move now skips font quads (256x512) and icon quads next to them.

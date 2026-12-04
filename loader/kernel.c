@@ -306,8 +306,24 @@ static s32 NTAPI KeDelayExecutionThread(u8 mode, u8 alertable, s64 *interval) {
 
 /* IRQL (kept in the fake KPCR at +0x24) */
 static u8 *kpcr(void) { return TlsGetValue(g_tls); }
-static u8 __fastcall KfRaiseIrql(u8 n) { u8 o = kpcr()[0x24]; kpcr()[0x24] = n; return o; }
-static void __fastcall KfLowerIrql(u8 n) { kpcr()[0x24] = n; }
+/* Dec 3 (second online match: the friend's game crashed in XNet's heap free, 0x34C71B, a broken free list): the Xbox has one CPU, so code at DISPATCH_LEVEL
+   (2) and above cannot be interrupted by DPCs or other threads; XNet protects all its lists that way. Here the DPCs run on the ticker thread at the same
+   time, so level 2 is a real lock: one owner, taken again freely by the same thread. After 1 s of waiting it is taken over (logged) instead of freezing. */
+static volatile u32 g_dpc_owner; static u32 g_dpc_depth; u32 g_dpc_waits, g_irql_raises;
+void dpc_enter(void) {
+    u32 me = GetCurrentThreadId(); if (g_dpc_owner == me) { g_dpc_depth++; return; }
+    if (!__sync_bool_compare_and_swap(&g_dpc_owner, 0, me)) {
+        g_dpc_waits++; u32 t0 = GetTickCount(), n = 0;
+        while (!__sync_bool_compare_and_swap(&g_dpc_owner, 0, me)) {
+            if (++n < 2000) { __asm__ volatile("pause"); continue; }
+            Sleep(n < 2200 ? 0 : 1);
+            u32 ow = g_dpc_owner; if (ow && GetTickCount() - t0 > 1000 && __sync_bool_compare_and_swap(&g_dpc_owner, ow, me)) {
+                static u32 nl; if (nl++ < 20) { out("  [irql] level 2 taken over from thread "); dec(ow); out("\r\n"); } break; } } }
+    g_dpc_depth = 1; }
+void dpc_leave(void) { if (g_dpc_owner != GetCurrentThreadId()) return; if (--g_dpc_depth == 0) { __sync_synchronize(); g_dpc_owner = 0; } }
+u8 irql_set(u8 n) { u8 *k = kpcr(); if (!k) return 0; u8 o = k[0x24]; k[0x24] = n; return o; }
+static u8 __fastcall KfRaiseIrql(u8 n) { u8 o = kpcr()[0x24]; if (o < 2 && n >= 2) { dpc_enter(); g_irql_raises++; } kpcr()[0x24] = n; return o; }
+static void __fastcall KfLowerIrql(u8 n) { u8 o = kpcr()[0x24]; kpcr()[0x24] = n; if (o >= 2 && n < 2) dpc_leave(); }
 static u8 NTAPI KeRaiseIrqlToDpcLevel(void) { return KfRaiseIrql(2); }
 
 /* strings */

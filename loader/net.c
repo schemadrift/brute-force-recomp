@@ -448,7 +448,7 @@ void nic_service(void) {
             else if (g_online && g_npeer) { u32 m[2] = {MAGIC2, g_room}; p_sendto(g_sock, m, 8, 0, &g_peer[0].a, sizeof g_peer[0].a); }   /* to the server: "here, in this room" */
             else if (!g_host && g_npeer) { u32 m = MAGIC; p_sendto(g_sock, &m, 4, 0, &g_peer[0].a, sizeof g_peer[0].a); }
             if (g_host) for (u32 i = 0; i < g_npeer; ) { if (now - g_peer[i].seen > 15000) { out("  [net] a player left (no data for 15 s)\r\n"); g_peer[i] = g_peer[--g_npeer]; } else i++; } } }
-    {   static u32 ts; if (now - ts > 10000) { ts = now; out("  [net] frames sent "); dec(g_tx_frames); out(" received "); dec(g_rx_frames); out(" dropped "); dec(g_rx_drop); out(" relayed "); dec(g_fwd); out(" players "); dec(g_npeer); out(g_host ? " (host)\r\n" : " (client)\r\n"); } }
+    {   static u32 ts; if (now - ts > 10000) { ts = now; out("  [net] frames sent "); dec(g_tx_frames); out(" received "); dec(g_rx_frames); out(" dropped "); dec(g_rx_drop); out(" relayed "); dec(g_fwd); out(" players "); dec(g_npeer); { extern u32 g_dpc_waits, g_irql_raises; out(" irql raises "); dec(g_irql_raises); out(" waits "); dec(g_dpc_waits); } out(g_host ? " (host)\r\n" : " (client)\r\n"); } }
     {   lock(); u32 pend = g_r[R_IRQ_STATUS / 4] & g_r[R_IRQ_MASK / 4]; g_irq_pending = 0; unlock();
         if (pend) raise_vector(0x34); }
 }

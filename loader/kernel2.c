@@ -295,6 +295,7 @@ typedef struct { short type; u8 inserted, pad; u32 le[2]; void (NTAPI *routine)(
 typedef struct { DHDR h; s64 due; u32 le[2]; KDPC *dpc; s32 period; } KTIMER;
 static void NTAPI KeInitializeDpc(KDPC *d, void *routine, void *ctx) { memset_(d, 0, sizeof *d); d->type = 0x13; d->routine = routine; d->ctx = ctx; }
 #define NQ 64
+void dpc_enter(void); void dpc_leave(void); u8 irql_set(u8 n);   /* kernel.c: level 2 is a lock */
 static KDPC *volatile g_dq[NQ]; static volatile u32 g_dlock;
 static u8 NTAPI KeInsertQueueDpc(KDPC *d, void *a1, void *a2) {
     while (__sync_val_compare_and_swap(&g_dlock, 0, 1)) ;
@@ -336,7 +337,7 @@ void kernel2_tick(void) {   /* called about once a millisecond by the ticker thr
     }
     for (u32 i = 0; i < NQ; i++) if (g_dq[i]) { run[nr++] = g_dq[i]; g_dq[i]->inserted = 0; g_dq[i] = 0; }
     g_dlock = 0;
-    for (u32 i = 0; i < nr; i++) run[i]->routine(run[i], run[i]->ctx, run[i]->a1, run[i]->a2);
+    for (u32 i = 0; i < nr; i++) { dpc_enter(); u8 o = irql_set(2); run[i]->routine(run[i], run[i]->ctx, run[i]->a1, run[i]->a2); irql_set(o); dpc_leave(); }
 }
 
 /* ---- interrupts: accepted, never fire (no real hardware) ---- */
@@ -360,9 +361,10 @@ void gpu_raise_irq(void) {   /* runs the game's GPU interrupt routine (on the ti
 static volatile u32 g_isr_lock;
 void raise_vector(u32 vec) {
     for (u32 i = 0; i < 8; i++) if (g_intr[i] && ((u8 *)g_intr[i])[16] && g_intr[i][2] == vec) {
+        dpc_enter(); u8 o = irql_set(22);   /* (always level 2 first, then this lock) */
         while (__sync_lock_test_and_set(&g_isr_lock, 1)) Sleep(0);
         ((u8 (NTAPI *)(void *, void *))g_intr[i][0])(g_intr[i], (void *)g_intr[i][1]);
-        __sync_lock_release(&g_isr_lock); }
+        __sync_lock_release(&g_isr_lock); irql_set(o); dpc_leave(); }
 }
 u32 g_vblanks, g_vb_sent;
 void vblank_tick(void) { REG(0x600100) |= 1; { extern volatile u32 g_flip_stall; g_flip_stall = 0; } gpu_raise_irq(); g_vblanks++;
@@ -388,8 +390,9 @@ static u8 NTAPI KeDisconnectInterrupt(u32 *in) { ((u8 *)in)[16] = 0; for (u32 i 
 static u32 NTAPI HalGetInterruptVector(u32 level, u8 *irql) { if (irql) *irql = (u8)(26 - level); return level + 0x30; }
 static u8 NTAPI KeSynchronizeExecution(u32 *in, u8 (NTAPI *routine)(void *), void *ctx) {
     if (!in || in[2] != 0x34) return routine(ctx);
+    dpc_enter(); u8 o = irql_set(22);
     while (__sync_lock_test_and_set(&g_isr_lock, 1)) Sleep(0);   /* not while the network interrupt routine runs */
-    u8 r = routine(ctx); __sync_lock_release(&g_isr_lock); return r; }
+    u8 r = routine(ctx); __sync_lock_release(&g_isr_lock); irql_set(o); dpc_leave(); return r; }
 static s32 NTAPI KeSaveFloatingPointState(void *s) { return 0; }
 static s32 NTAPI KeRestoreFloatingPointState(void *s) { return 0; }
 static void NTAPI HalReadWritePCISpace(u32 bus, u32 slot, u32 reg, void *buf, u32 len, u8 write) {
