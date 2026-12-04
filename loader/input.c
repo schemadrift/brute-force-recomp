@@ -752,7 +752,7 @@ int move_mine(u8 *pl, u8 *c) {
 /* online (netsync part below): every player's mouse data comes from the shared input record, on every PC alike */
 void net_apply(u8 *pl, u8 *c); extern u32 g_online;
 void move_hook(u8 *pl, u8 *c) {
-    int mine = move_mine(pl, c); if (mine) g_player_char = c;
+    int rep_nolocal(void); int mine = move_mine(pl, c); if (mine) g_player_char = rep_nolocal() ? 0 : c;
     if (g_online) { net_apply(pl, c); return; }
     if (mine && g_mouse_on) mouse_apply(c); }
 __attribute__((naked)) static void move_stub(void) { __asm__ volatile(
@@ -1245,6 +1245,7 @@ void cam_after(u8 *cam) {
         { static u32 tl; if (!tl) tl = now; if (now - tl >= 5000) { u32 s = (now - tl) / 1000; out("  [cap] mouse_apply/s "); dec(g_cap_ma_n / s); out(" player camera/s "); dec(g_cap_cam_n / s); out(" backup waits/s "); dec(g_cap_bk_n / s); out("\r\n"); g_cap_ma_n = g_cap_cam_n = g_cap_bk_n = 0; tl = now; } } }
     if (g_online) {   /* online: the game's own camera (it picks each player's target, +0x5E4, so it is part of what every PC must agree on), its own aiming */
         if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { u32 *pd = gpu_pad(); if (pd) pd[55] = GetTickCount() | 1; }
+        { int rep_view(void); if (rep_view()) { float *node = ((float *(__thiscall *)(void *))(*(u32 **)(cam + 0x48))[0x14 / 4])(cam + 0x48); for (int k = 0; k < 3; k++) { node[k] = -node[k]; node[6 + k] = -node[6 + k]; } } }   /* replay test: backwards */
         g_eye_swap = 0; g_ourcam = 0; return; }
     {   static u32 done; if (!done && fattr_cached("cullfind.txt") != 0xFFFFFFFF) { done = 1; u32 *vt = *(u32 **)(cam + 0x48); DWORD op;
             IMP BOOL WINAPI VirtualProtect(void *, u32, DWORD, DWORD *); VirtualProtect(&vt[5], 4, 0x40, &op); g_node_get_orig = vt[5]; vt[5] = (u32)node_get_stub; out("  [nodeget] wrapped vtable "); hex((u32)vt); out("\r\n"); } }

@@ -395,3 +395,17 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
 - Log: every check also has "inputs N ahead, waited .. times, .. ms, longest .." and `[sync] draws` (random numbers per function since the last check:
   compare two logs for the function that differs). The last 300 steps are listed on both PCs when a match ends (sync_poll, every frame).
 - nettest.txt covers the random numbers, not the input delay (that needs a real session; a host cannot start alone: tests at 0xF30B2 and 0xF6307).
+
+### Online play: the fifth match, 60 steps and the world recorder (Dec 3, v0.111; not yet tested with two PCs)
+- Fifth match (v0.110, Intel host + AMD friend): players equal up to step 544, different from 603; the enemies' random draws already differed in steps 246-305.
+  **The game's own check only covers players 1-7, not the enemies.**
+- 60 steps a second online (0x3FFC10, 0x68442, 0x6844E), up to 4 steps per picture, inputs 8 (host) / 10 (others) to 16 steps ahead, NET_PRE 10.
+- Replay test (`netreplay.txt`, needs a continue point in M05_a): same inputs at every step, result in replayN.bin; its first character = variant bits
+  (1 uneven speed, 2 camera backwards, 4 no local player in our hooks). Since Dec 3 the script aims at the nearest enemy; **the earlier runs shot over the
+  enemies and proved too little**. With hits: speed, no local player, 0x8B880 = not local and restarts are bit-identical; the camera does change the fight.
+- Two things of the game that change the enemies and can differ between PCs, both off online now (as the game does itself in one of its modes):
+  the scene's load (world +0xC58, `load_fix`; changing it changed the fight from step 523) and "seen by a player's camera" (0x126C60, `seen_stub`; forcing the
+  other answer changed the player from step 2982). netload.txt = the old way. **Likely, not proven, the cause of the fifth match's end.**
+- Every input record carries 16 bits about the world 16 steps earlier (`tr_*`: AI draws, characters, cameras). The first difference of each kind is logged on
+  both PCs (`[world] FIRST DIFFERENCE`) with all characters, and netdiff1/2/4.bin is written; `tools/netdiff.py A B` compares two PCs' files. The check line says
+  "world the same up to step N". Start-up log: program, CPU (trigonometry, powers) and game file fingerprints, which must be equal on both PCs.

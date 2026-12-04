@@ -202,6 +202,9 @@ __declspec(dllexport) void __cdecl BfMain(const char *unused) {
         memcpy_((void *)va, x + ra, rs < vs ? rs : vs);
     }
     out("Image loaded: "); dec(nsec); out(" sections, entry "); hex(entry); out("\r\n");
+    {   /* Dec 3: the game's program and its constants as they are in the file (0x2F8200-0x2F8300, the disc check, differs between copies); the same on both PCs? */
+        u32 h[2] = {2166136261u, 2166136261u}; for (u32 a = 0x12000; a < 0x3118C0; a += 4) if (a < 0x2F8200 || a >= 0x2F8300) h[0] = (h[0] ^ rd32((u8 *)a)) * 16777619u;
+        for (u32 a = 0x386340; a < 0x40E800; a += 4) h[1] = (h[1] ^ rd32((u8 *)a)) * 16777619u; out("Game program fingerprint: "); hex(h[0]); out(" "); hex(h[1]); out("\r\n"); }
 
     { void gpu_start_window(void); gpu_start_window(); }
     { u32 gpu_init(void); out(gpu_init() ? "Contiguous memory at 0x80000000; hardware registers 0xFD000000-0xFEFFFFFF are plain memory (no real GPU yet)\r\n" : "Could not map the contiguous memory or hardware register range\r\n"); } g_tls = TlsAlloc();
