@@ -153,6 +153,8 @@ __declspec(dllexport) void __cdecl BfMain(const char *unused) {
     len = GetModuleFileNameA(0, path, 500);
     for (i = len; i > 0 && path[i-1] != '\\'; i--) ;
     memcpy_(logp, path, i); memcpy_(logp + i, "bfloader.log", 13);
+    {   /* Dec 3: the last session's log is kept as bfloader_prev.log (the host's log of the first online match was lost to the next start) */
+        char prv[600]; memcpy_(prv, path, i); memcpy_(prv + i, "bfloader_prev.log", 18); IMP BOOL WINAPI MoveFileExA(const char *, const char *, DWORD); MoveFileExA(logp, prv, 1); }
     g_log = CreateFileA(logp, GENERIC_WRITE, 1, 0, 2, 0x80, 0);
     out("Brute Force PC loader v44 (Milestone 77)\r\n");
     /* Opt out of Windows 11 power throttling (EcoQoS), so the loader keeps its speed and timer resolution when its

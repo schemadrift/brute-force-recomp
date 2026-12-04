@@ -731,8 +731,24 @@ void input_report(void) { u8 *c = (u8 *)g_player_char; out("  [aim] player "); h
         out(" motion "); hex(*(u32 *)(c + 0x1FC)); out(" req "); hex(*(u32 *)(c + 0x200)); }
     { extern u32 g_last_pad[3]; out(" LT/RT "); dec((g_last_pad[2] >> 16) & 255); out("/"); dec(g_last_pad[2] >> 24); }
     out("\r\n"); }
+/* Dec 3 (first online match): CharacterType_HandlePlayerInput runs for every player of the match on every PC, the remote ones too; the last one handled
+   became "the player" and the first one got the mouse, so the friend could not turn. The player's number (1-8) is at +0x18 of the player object (the
+   caller's [esp+0x14]); number -> input device ([0x469948]+0x22C+4n) -> +0xC4 -> +0xBC = the controller on this PC, 4 or no pointer = not on this PC
+   (the game's own test, 0x8B880). The keyboard and mouse are controller 0, so on a split screen they belong to player 1. Nothing is filtered unless
+   a better player was handled in the last 0.5 s. */
+int move_mine(u8 *pl, u8 *c) {
+    static u32 local_t, pad0_t, seen[9]; static u8 *seenc[9]; u32 now = GetTickCount() | 1;
+    if ((u32)pl < 0x10000 || !readable(pl, 0x1C)) return 1; u32 n = *(u32 *)(pl + 0x18); if (n < 1 || n > 8) return 1;
+    u8 *m = *(u8 **)0x469948, *dev = m && readable(m + 0x230, 32) ? *(u8 **)(m + 0x22C + 4 * n) : 0, *b = dev && readable(dev + 0xC4, 4) ? *(u8 **)(dev + 0xC4) : 0;
+    u32 pad = b && readable(b + 0xBC, 4) ? *(u32 *)(b + 0xBC) : 4; if (pad > 4) pad = 4;
+    if (pad < 4) local_t = now; if (pad == 0) pad0_t = now;
+    int mine = pad == 0 || (pad == 4 ? !(local_t && now - local_t < 500) : !(pad0_t && now - pad0_t < 500));
+    u32 k = (pad << 1 | (u32)mine) + 1; if (seen[n] != k || seenc[n] != c) { static u32 nl; seen[n] = k; seenc[n] = c;
+        if (nl++ < 200) { out("  [players] player "); dec(n); out(" character "); hex((u32)c); if (pad < 4) { out(" controller "); dec(pad); } else out(" not on this PC"); out(mine ? " = mouse\r\n" : "\r\n"); } }
+    return mine; }
 __attribute__((naked)) static void move_stub(void) { __asm__ volatile(
-    "movl (%esp), %edx\n\t cmpl $0x1332A0, %edx\n\t jb 1f\n\t cmpl $0x1351C0, %edx\n\t jae 1f\n\t movl %ecx, _g_player_char\n\t"
+    "movl (%esp), %edx\n\t cmpl $0x1332A0, %edx\n\t jb 1f\n\t cmpl $0x1351C0, %edx\n\t jae 1f\n\t"
+    "pushl %eax\n\t pushl %ecx\n\t pushl %ecx\n\t pushl 0x24(%esp)\n\t call _move_mine\n\t addl $8, %esp\n\t testl %eax, %eax\n\t popl %ecx\n\t popl %eax\n\t jz 1f\n\t movl %ecx, _g_player_char\n\t"
     "cmpl $0, _g_mouse_on\n\t je 1f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %ecx\n\t call _mouse_apply\n\t addl $4, %esp\n\t popl %ecx\n\t popl %eax\n"
     "1:\n\t subl $8, %esp\n\t movl 8(%eax), %edx\n\t pushl $0x11E576\n\t ret"); }
 /* Milestone 105: the reticle's object (+0x5E4) is not the enemy: it is one targeting object (type 16, the follow camera's
@@ -930,7 +946,7 @@ __attribute__((naked)) static void lock_stub2(void) { __asm__ volatile(
    scaled by 0.75 (0x3C0550); from 0x1338CC the target under the reticle (+0x5E4) pulls the aim toward it. While the
    mouse aims: skip both (no friction, no reticle target) and continue at 0x1338D2. */
 __attribute__((naked)) static void friction_stub(void) { __asm__ volatile(   /* (Milestone 105: the reticle's object is kept unless it is a character) */
-    "cmpl $0, _g_mouse_on\n\t je 1f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %edx\n\t pushl 0x5e4(%ebp)\n\t call _aim_reticle_keep\n\t addl $4, %esp\n\t movl %eax, %ebx\n\t popl %edx\n\t popl %ecx\n\t popl %eax\n\t pushl $0x1338D2\n\t ret\n"
+    "cmpl $0, _g_mouse_on\n\t je 1f\n\t cmpl _g_player_char, %ebp\n\t jne 1f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %edx\n\t pushl 0x5e4(%ebp)\n\t call _aim_reticle_keep\n\t addl $4, %esp\n\t movl %eax, %ebx\n\t popl %edx\n\t popl %ecx\n\t popl %eax\n\t pushl $0x1338D2\n\t ret\n"
     "1:\n\t flds 0x7dc(%ebp)\n\t pushl $0x1338A3\n\t ret"); }
 static int hook6(u32 at, void *fn, const u8 *expect) { u8 *p = (u8 *)at; for (int k = 0; k < 6; k++) if (p[k] != expect[k]) return 0; p[0] = 0xE9; *(u32 *)(p + 1) = (u32)fn - (at + 5); p[5] = 0x90; return 1; }
 /* follow camera (Milestone 87, over-the-shoulder aim): vtable 0x3A2640 +0x6C is FollowCamera_Update (0x702A0, thiscall,
