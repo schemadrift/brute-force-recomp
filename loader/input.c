@@ -38,7 +38,7 @@ u32 g_last_pad[3];   /* the last state given to the game: buttons, analog A B X 
    every other thread of this process stayed suspended for ~1.5 s each time (every 2 s): the sound and picture stutter. */
 u32 *gpu_pad(void);
 extern void *g_player_char;
-extern u32 g_mouse_on;   /* the mouse is aiming (set each XInputGetState; read by the aim-assist hooks below) */
+extern u32 g_online, g_mouse_on;   /* the mouse is aiming (set each XInputGetState; read by the aim-assist hooks below) */
 static PCSTATE g_pc; static volatile int g_pc_ok;
 static void pc_read(void) { u32 *pd = gpu_pad(); if (!pd || !pd[30]) { g_pc_ok = 0; return; } u32 w[3] = {pd[31], pd[32], pd[33]}; memcpy_(&g_pc.buttons, w, 12); g_pc_ok = 1; }
 
@@ -747,10 +747,15 @@ int move_mine(u8 *pl, u8 *c) {
     u32 k = (pad << 1 | (u32)mine) + 1; if (seen[n] != k || seenc[n] != c) { static u32 nl; seen[n] = k; seenc[n] = c;
         if (nl++ < 200) { out("  [players] player "); dec(n); out(" character "); hex((u32)c); if (pad < 4) { out(" controller "); dec(pad); } else out(" not on this PC"); out(mine ? " = mouse\r\n" : "\r\n"); } }
     return mine; }
+/* online (netsync part below): every player's mouse data comes from the shared input record, on every PC alike */
+void net_apply(u8 *pl, u8 *c); extern u32 g_online;
+void move_hook(u8 *pl, u8 *c) {
+    int mine = move_mine(pl, c); if (mine) g_player_char = c;
+    if (g_online) { net_apply(pl, c); return; }
+    if (mine && g_mouse_on) mouse_apply(c); }
 __attribute__((naked)) static void move_stub(void) { __asm__ volatile(
     "movl (%esp), %edx\n\t cmpl $0x1332A0, %edx\n\t jb 1f\n\t cmpl $0x1351C0, %edx\n\t jae 1f\n\t"
-    "pushl %eax\n\t pushl %ecx\n\t pushl %ecx\n\t pushl 0x24(%esp)\n\t call _move_mine\n\t addl $8, %esp\n\t testl %eax, %eax\n\t popl %ecx\n\t popl %eax\n\t jz 1f\n\t movl %ecx, _g_player_char\n\t"
-    "cmpl $0, _g_mouse_on\n\t je 1f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %ecx\n\t call _mouse_apply\n\t addl $4, %esp\n\t popl %ecx\n\t popl %eax\n"
+    "pushl %eax\n\t pushl %ecx\n\t pushl %ecx\n\t pushl 0x24(%esp)\n\t call _move_hook\n\t addl $8, %esp\n\t popl %ecx\n\t popl %eax\n"
     "1:\n\t subl $8, %esp\n\t movl 8(%eax), %edx\n\t pushl $0x11E576\n\t ret"); }
 /* Milestone 105: the reticle's object (+0x5E4) is not the enemy: it is one targeting object (type 16, the follow camera's
    vtable) that drives the lock-on and also picks what holding X picks up. Blanking it always (Milestone 87) made weapons on
@@ -934,12 +939,16 @@ u8 *lock_target(void) { u8 *t = lock_target_(); extern u8 *g_cover_block_tg; ext
 u32 aim_reticle_keep(u32 t) { g_rt = t; if (t > 0x10000 && readable((void *)(t + 0xC), 4)) { u32 k = *(u32 *)(t + 0xC); if (k > 0x10000 && readable((void *)(k + 4), 4) && *(u32 *)(k + 4) == 16) g_t16 = GetTickCount() | 1; }
     return (x_held() && g_x_src != 1) || lock_mode() ? t : 0; }
 __attribute__((naked)) static void lock_stub1(void) { __asm__ volatile(
-    "incl _g_lock_calls\n\t cmpl _g_player_char, %ebx\n\t jne 2f\n\t cmpl $0, _g_mouse_on\n\t je 2f\n\t testl %edi, %edi\n\t jz 2f\n\t"
+    "cmpl $0, _g_online\n\t je 3f\n\t testl %edi, %edi\n\t jz 2f\n\t pushal\n\t pushl %ebx\n\t call _net_blank\n\t addl $4, %esp\n\t testl %eax, %eax\n\t popal\n\t jz 2f\n\t"
+    "pushl %edi\n\t xorl %edi, %edi\n\t call 2f\n\t popl %edi\n\t ret\n"
+    "3:\n\t incl _g_lock_calls\n\t cmpl _g_player_char, %ebx\n\t jne 2f\n\t cmpl $0, _g_mouse_on\n\t je 2f\n\t testl %edi, %edi\n\t jz 2f\n\t"
     "pushal\n\t pushl %edi\n\t call _aim_is_character\n\t addl $4, %esp\n\t testl %eax, %eax\n\t popal\n\t jz 2f\n\t"   /* (popal leaves the flags alone) */
     "incl _g_lock_hits\n\t pushl %edi\n\t xorl %edi, %edi\n\t call 2f\n\t popl %edi\n\t ret\n"
     "2:\n\t movl 0x638(%ebx), %eax\n\t pushl $0xC4E76\n\t ret"); }
 __attribute__((naked)) static void lock_stub2(void) { __asm__ volatile(
-    "incl _g_lock_calls\n\t cmpl _g_player_char, %ebx\n\t jne 2f\n\t cmpl $0, _g_mouse_on\n\t je 2f\n\t testl %edi, %edi\n\t jz 2f\n\t"
+    "cmpl $0, _g_online\n\t je 3f\n\t testl %edi, %edi\n\t jz 2f\n\t pushal\n\t pushl %ebx\n\t call _net_blank\n\t addl $4, %esp\n\t testl %eax, %eax\n\t popal\n\t jz 2f\n\t"
+    "pushl %edi\n\t xorl %edi, %edi\n\t call 2f\n\t popl %edi\n\t ret\n"
+    "3:\n\t incl _g_lock_calls\n\t cmpl _g_player_char, %ebx\n\t jne 2f\n\t cmpl $0, _g_mouse_on\n\t je 2f\n\t testl %edi, %edi\n\t jz 2f\n\t"
     "pushal\n\t pushl %edi\n\t call _aim_is_character\n\t addl $4, %esp\n\t testl %eax, %eax\n\t popal\n\t jz 2f\n\t"
     "incl _g_lock_hits\n\t pushl %edi\n\t xorl %edi, %edi\n\t call 2f\n\t popl %edi\n\t ret\n"
     "2:\n\t movl 0x638(%ebx), %eax\n\t pushl $0xC4EC6\n\t ret"); }
@@ -947,7 +956,8 @@ __attribute__((naked)) static void lock_stub2(void) { __asm__ volatile(
    scaled by 0.75 (0x3C0550); from 0x1338CC the target under the reticle (+0x5E4) pulls the aim toward it. While the
    mouse aims: skip both (no friction, no reticle target) and continue at 0x1338D2. */
 __attribute__((naked)) static void friction_stub(void) { __asm__ volatile(   /* (Milestone 105: the reticle's object is kept unless it is a character) */
-    "cmpl $0, _g_mouse_on\n\t je 1f\n\t cmpl _g_player_char, %ebp\n\t jne 1f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %edx\n\t pushl 0x5e4(%ebp)\n\t call _aim_reticle_keep\n\t addl $4, %esp\n\t movl %eax, %ebx\n\t popl %edx\n\t popl %ecx\n\t popl %eax\n\t pushl $0x1338D2\n\t ret\n"
+    "cmpl $0, _g_online\n\t je 3f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %edx\n\t pushl %ebp\n\t call _net_fric\n\t addl $4, %esp\n\t movl %eax, %ebx\n\t popl %edx\n\t popl %ecx\n\t popl %eax\n\t cmpl $1, %ebx\n\t je 1f\n\t pushl $0x1338D2\n\t ret\n"
+    "3:\n\t cmpl $0, _g_mouse_on\n\t je 1f\n\t cmpl _g_player_char, %ebp\n\t jne 1f\n\t pushl %eax\n\t pushl %ecx\n\t pushl %edx\n\t pushl 0x5e4(%ebp)\n\t call _aim_reticle_keep\n\t addl $4, %esp\n\t movl %eax, %ebx\n\t popl %edx\n\t popl %ecx\n\t popl %eax\n\t pushl $0x1338D2\n\t ret\n"
     "1:\n\t flds 0x7dc(%ebp)\n\t pushl $0x1338A3\n\t ret"); }
 static int hook6(u32 at, void *fn, const u8 *expect) { u8 *p = (u8 *)at; for (int k = 0; k < 6; k++) if (p[k] != expect[k]) return 0; p[0] = 0xE9; *(u32 *)(p + 1) = (u32)fn - (at + 5); p[5] = 0x90; return 1; }
 /* follow camera (Milestone 87, over-the-shoulder aim): vtable 0x3A2640 +0x6C is FollowCamera_Update (0x702A0, thiscall,
@@ -1231,6 +1241,9 @@ void cam_after(u8 *cam) {
         if (fattr_cached("nofpscap.txt") == 0xFFFFFFFF && fattr_cached("nocapbackup.txt") == 0xFFFFFFFF) {
             frame_limit(); g_cap_bk_n++; }
         { static u32 tl; if (!tl) tl = now; if (now - tl >= 5000) { u32 s = (now - tl) / 1000; out("  [cap] mouse_apply/s "); dec(g_cap_ma_n / s); out(" player camera/s "); dec(g_cap_cam_n / s); out(" backup waits/s "); dec(g_cap_bk_n / s); out("\r\n"); g_cap_ma_n = g_cap_cam_n = g_cap_bk_n = 0; tl = now; } } }
+    if (g_online) {   /* online: the game's own camera (it picks each player's target, +0x5E4, so it is part of what every PC must agree on), its own aiming */
+        if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { u32 *pd = gpu_pad(); if (pd) pd[55] = GetTickCount() | 1; }
+        g_eye_swap = 0; g_ourcam = 0; return; }
     {   static u32 done; if (!done && fattr_cached("cullfind.txt") != 0xFFFFFFFF) { done = 1; u32 *vt = *(u32 **)(cam + 0x48); DWORD op;
             IMP BOOL WINAPI VirtualProtect(void *, u32, DWORD, DWORD *); VirtualProtect(&vt[5], 4, 0x40, &op); g_node_get_orig = vt[5]; vt[5] = (u32)node_get_stub; out("  [nodeget] wrapped vtable "); hex((u32)vt); out("\r\n"); } }
     {   /* follow-camera lag probe (camlag.txt): angle between the game's camera (node, before we rebuild it) and the
@@ -1353,7 +1366,7 @@ int blk_has_rot(u8 *blk) {   /* Milestone 91: a block holding the game camera's 
    +0x6B8, a buffer that only happened to lie just before it for the first character.) */
 u8 *cam_block(u8 *cam) { u32 a = *(u32 *)(cam + 0x50); if (a <= 0x10000 || a >= 0x7FFE0000u || !readable((void *)a, 0x60)) return 0;
     u32 b = *(u32 *)(a + 0x5C); if (b <= 0x10000 || b >= 0x7FFE0000u) return 0; return (u8 *)(b - 0x200); }
-int cam_skip(u8 *cam) {   /* camskip.txt: the player's follow camera is not updated by the game while our camera is active */
+int cam_skip(u8 *cam) { if (g_online) return 0;   /* camskip.txt: the player's follow camera is not updated by the game while our camera is active */
     static u32 on = 2; if (on == 2) on = fattr_cached("gamecamera.txt") == 0xFFFFFFFF;   /* with our camera, the game's follow update is skipped for the player */
     static u32 ct = 2; if (ct == 2) ct = fattr_cached("camtest.txt") != 0xFFFFFFFF;
     if (!(on && g_player_char && *(void **)(cam + 0x148) == g_player_char && (g_mouse_on || ct))) return 0;
@@ -1442,7 +1455,10 @@ __attribute__((naked)) static void mul_stub(void) { __asm__ volatile(
    velocity +0x470/+0x474/+0x478) eases the velocity toward a desired horizontal velocity ([ebp+0x14]: x at +0, z at +8);
    for the sprinting player that desired velocity is scaled by 1.45 (run ~8.5 m/s -> ~12). The camera eases back a little. */
 u32 g_sprinting;
-void sprint_scale(u8 *c, float *desired) { if (c != (u8 *)g_player_char) return;
+u32 net_flags(u8 *c);
+void sprint_scale(u8 *c, float *desired) {
+    if (g_online) { u32 f = net_flags(c); if (f & 2) { desired[0] *= 1.45f; desired[2] *= 1.45f; } else if ((f & 5) == 5) { desired[0] *= 0.6f; desired[2] *= 0.6f; } return; }
+    if (c != (u8 *)g_player_char) return;
     if (g_sprinting) { desired[0] *= 1.45f; desired[2] *= 1.45f; }
     else if (g_aiming && g_mouse_on) { desired[0] *= 0.6f; desired[2] *= 0.6f; } }   /* Milestone 90: slower while aiming (aiming also cancels sprint) */
 __attribute__((naked)) static void sprint_stub(void) { __asm__ volatile(
@@ -1571,7 +1587,7 @@ int screen_world(float sy, float *T) {   /* the world point under (320, sy) of 6
     for (int r = 0; r < 4; r++) { X[r] = 0; for (int k = 0; k < 4; k++) X[r] += IV[r * 4 + k] * sc[k]; }
     if (X[3] == 0) return 0; for (int k = 0; k < 3; k++) T[k] = X[k] / X[3]; return 1; }
 void aim_fix(u8 *w, float *pos, float *dir) {
-    extern u32 g_ourcam; if (!g_ourcam) return;   /* the game's camera: the game's own aiming */
+    extern u32 g_ourcam; if (g_online || !g_ourcam) return;   /* the game's camera: the game's own aiming */
     u8 *own = w ? *(u8 **)(w + 8) : 0;
     { static u32 nd; if (nd < 2) { nd++; out("  [aimdiag] weapon "); hex((u32)w); out(" owner "); hex((u32)own); out(" player "); hex((u32)g_player_char); out(" mouse "); dec(g_mouse_on); u32 *pp = gpu_pad(); out(" depth reads "); dec(pp ? pp[51] : 0);
             if (w) for (u32 o = 0; o < 0x400; o += 4) if (*(u32 *)(w + o) == (u32)g_player_char) { out(" w+"); hex(o); }
@@ -2211,6 +2227,7 @@ static void pose_chain(u8 *bones, int left, float ang, const float *axis) {
     if (!left) pose_list(bones, fore_r, sizeof fore_r, ang, axis, 1); else pose_list(bones, arm_l, sizeof arm_l, ang, axis, 0); }
 float g_body_gap;   /* aim yaw - the body's heading (radians), from the body turn below */
 void pose_apply(u8 *bones) {
+    if (g_online) return;   /* the bones place the muzzle and the hit shapes */
     {   /* probe: which threads build the player's palette, and which runs the player's input (mouse_apply) */
         extern u32 g_input_tid; static u32 tids[8], cnt[8], tl; u32 me = GetCurrentThreadId(); int k = 0; while (k < 8 && tids[k] && tids[k] != me) k++; if (k < 8) { tids[k] = me; cnt[k]++; }
         u32 nw = GetTickCount(); static u32 nth; if (nth < 3 && nw - tl > 3000) { tl = nw; nth++; out("  [threads] palette builders:"); for (int j = 0; j < 8 && tids[j]; j++) { out(" "); dec(tids[j]); out("x"); dec(cnt[j]); cnt[j] = 0; } out(" input thread "); dec(g_input_tid); out("\r\n"); } }
@@ -2451,7 +2468,7 @@ __attribute__((naked)) static void bone_stub(void) { __asm__ volatile(
    bodylag.txt = the game's own turning. */
 void body_target(u8 *c) {
     static u32 off = 2, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; off = fattr_cached("bodylag.txt") != 0xFFFFFFFF; }
-    if (off || c != (u8 *)g_player_char || !g_mouse_on || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
+    if (g_online || off || c != (u8 *)g_player_char || !g_mouse_on || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
     *(float *)(c + 0x4A0) = h; *(float *)(c + 0x5FC) = 1000.0f; }
 __attribute__((naked)) static void body_stub(void) { __asm__ volatile(
@@ -2518,7 +2535,7 @@ static void hit_note(u8 *w, u32 hit, u32 path);
 static u32 (__stdcall *g_bray)(u32, u32, u32, u32, u32, u32) = (u32 (__stdcall *)(u32, u32, u32, u32, u32, u32))0x230040;
 static u32 weapon_owner(u32 w);
 u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
-    int mine_ = g_player_char && weapon_owner(a0) == (u32)g_player_char;   /* Dec 2: a squad-mate within 3 m had his shots steered too */
+    int mine_ = !g_online && g_player_char && weapon_owner(a0) == (u32)g_player_char;   /* Dec 2: a squad-mate within 3 m had his shots steered too */
     {   /* the hit ray starts near Flint and points along her facing, not along the aim the loader chose: for a zoomed shot or a special's
            locked shot (g_zT set by aim_fix within 0.2 s) it is steered at that point. Only a ray starting within 3 m of Flint (the player's) */
         extern float g_zT[3]; extern u32 g_zT_t; if (mine_ && !scoped()) zt_refresh();   /* (zoomed shots keep their crosshair point) */
@@ -2593,7 +2610,7 @@ u32 __stdcall rhit_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
 u32 __stdcall bray2_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5, u32 a6) {
     {   /* the pass-through bullet path (Flint's rifle?) gets the same steering as bray_wrap: origin a2, direction a3 - only when they look
            like that (a unit direction, an origin within 3 m of the player) and right after a steered shot */
-        extern float g_zT[3]; extern u32 g_zT_t; static u32 nl; int mine_ = g_player_char && weapon_owner(a0) == (u32)g_player_char; if (mine_ && !scoped()) zt_refresh();
+        extern float g_zT[3]; extern u32 g_zT_t; static u32 nl; int mine_ = !g_online && g_player_char && weapon_owner(a0) == (u32)g_player_char; if (mine_ && !scoped()) zt_refresh();
         if (mine_ && g_zT_t && GetTickCount() - g_zT_t < 200 && g_player_char && a2 > 0x10000 && a3 > 0x10000 && readable((void *)a2, 12) && readable((void *)a3, 12)) {
             u8 *pc = (u8 *)g_player_char; float *pp = ((float *(__thiscall *)(void *))(*(u32 **)pc)[0x40 / 4])(pc) + 9;
             float *o = (float *)a2, *d = (float *)a3, e[3] = {o[0] - pp[0], o[1] - pp[1], o[2] - pp[2]}, dl = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -2643,6 +2660,7 @@ void bullet_fix(u8 *f) {
 __attribute__((naked)) static void bullet_stub(void) { __asm__ volatile(
     "pushal\n\t leal 32(%esp), %eax\n\t pushl %eax\n\t call _bullet_fix\n\t addl $4, %esp\n\t popal\n\t"
     "movl 0x20(%esp), %eax\n\t movl 0x1c(%esp), %ecx\n\t pushl $0x22BC6C\n\t ret"); }
+#include "netsync.h"
 void input_patch(void) {
     if (fattr_cached("nogamehooks.txt") != 0xFFFFFFFF) { out("Game hooks: all off (nogamehooks.txt)\r\n"); goto essential; }   /* test switch (Milestone 97): the clock and input patches stay */
     {   u8 *p = (u8 *)0x22BC64; static const u8 e[8] = {0x8B, 0x44, 0x24, 0x20, 0x8B, 0x4C, 0x24, 0x1C}; int ok = 1; for (int k = 0; k < 8; k++) if (p[k] != e[k]) ok = 0;
@@ -2694,6 +2712,7 @@ void input_patch(void) {
         u32 n = hook6(0x11E570, move_stub, e1) + hook6(0xC4E70, lock_stub1, e2) + hook6(0xC4EC0, lock_stub2, e2) + hook6(0x13389D, friction_stub, e3);
         out("Aim assist off while the mouse aims: "); dec(n); out(" of 4 hooks\r\n"); }
 essential:
+    net_patch();
     {   /* Milestone 99: XAPI's start-up disc authentication (0x2F801F: SCSI mode sense + security sectors through IOCTL 0x4D014).
            Our DVD drive cannot answer it; an original default.xbe then reboots to the dashboard (HalReturnToFirmware(2), so
            play.bat restarted it endlessly). Media-patched copies already jump past the result: do the same (jge -> jmp). */

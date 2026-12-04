@@ -322,7 +322,7 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   0x10000 (real North America = 1), so 0 was sent and never matched. kernel.c ExQueryNonVolatileSetting 0x104 = 1 now. Both players need the fix.
   Tested with a stand-in host (a script in a private relay room: the recorded 714-byte answer with the search's session id + time copied in, signed
   HMAC-SHA1(key, nonce nonce type payload), first 10 bytes): the match lists, and Select sends the XNet key exchange (298 bytes). The join
-  with 2 real PCs worked on Dec 3 (v0.106, ~12 s in M05, then both back in the menu; why it ended is not known). Network objects: game net = [0x46995C] (+0x24 count, +0x28 found sessions), handler 0x1EF990.
+  with 2 real PCs worked on Dec 3 (v0.106, ~12 s in M05, then both back in the menu; why it ended: most likely out of step, see the third match and lockstep below). Network objects: game net = [0x46995C] (+0x24 count, +0x28 found sessions), handler 0x1EF990.
 - Dec 3 (first online match, friend's log): the mouse did not turn the joining player. CharacterType_HandlePlayerInput runs for every player of the match on
   every PC ([cap] showed mouse_apply twice per camera frame), so g_player_char was the last one handled and the mouse went to the first. input.c move_mine: only
   the player bound to a controller on this PC ([players] log lines). Second match (v0.107): both logs show each PC turning its own player; nobody has confirmed yet that the other PC shows it.
@@ -367,3 +367,16 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
 - To look at game code: flatten the XBE (sections at their addresses, base 0x10000) and disassemble with llvm-objdump.
 - GPU: semaphore releases are recorded but not written to memory (writing them to PA offset stalled the game).
 - Next: draw (vertex arrays, vertex shader programs, textures, register combiners), then input (XInput), then sound.
+
+### Online play: the third match and lockstep (Dec 3, not yet tested with two PCs)
+- Third match (v0.108): no crash, no packet lost, but it ended on both PCs at the same moment after ~20 s. Almost certainly the game's own check: online
+  is **lockstep** (every PC runs the match from the same inputs, 30 steps/s, step number 0x4698D0); every ~2 s each PC reports its random seed and a
+  checksum of all characters (0x1EE700), the host compares (0x1EE7E0) and ends the match on a difference ("Peers out of sync!"). Probably why the first match ended too.
+- So **anything that changes a character, weapon, camera or bone must happen on every PC alike**. The follow camera is included: it is the character's
+  targeting object (+0x5E4). `loader/netsync.h` (part of input.c; read its header first): mouse turn, pitch, sprint, aim and lock flags travel in bytes
+  +0xA..+0x13 of the 36-byte input record and are applied on all PCs; `g_online` turns our camera, re-aimed shots, arm poses and body turn off.
+  Both PCs need the same version. A new gameplay hook must either check `g_online` or use the record.
+- rsqrtss / rcpss differ between Intel and AMD: 267 instructions replaced with exact ones (`rstab.h` table; norsqrt.txt = off).
+- Log: `CPU:` line (the trigonometry value must match on both PCs), `[sync]` lines, and after a match the last 900 steps (`[step]`): compare two logs for
+  the first step that differs (input differs = record problem; checksum differs with equal input = simulation problem).
+- nettest.txt: plays missions the online way on one PC (record path, game's camera), and lists 600 steps in the log.
