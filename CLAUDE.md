@@ -380,3 +380,18 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
 - Log: `CPU:` line (the trigonometry value must match on both PCs), `[sync]` lines, and after a match the last 900 steps (`[step]`): compare two logs for
   the first step that differs (input differs = record problem; checksum differs with equal input = simulation problem).
 - nettest.txt: plays missions the online way on one PC (record path, game's camera), and lists 600 steps in the log.
+
+### Online play: the fourth match, random numbers and input delay (Dec 3, v0.110; not yet tested with two PCs)
+- v0.109's 18 checks (35 s) gave identical character checksums on both PCs (Intel + AMD). The match still ended as "out of sync": only the **random seed**
+  differed. The game has one sequence for everything (seed 0x46CFD8, seed = seed*0x19660D + 0x3C6EF35F, inlined in 55 functions) and the host's PC drew 2
+  numbers more when its own player was first hit (an effect only that PC shows).
+- `netsync.h`, `rn_*`: while the network state is 5, the seed's address in each function (165 places, `rngtab.h`) points to a slot of its own; every step
+  the slots and the shared seed restart from (match seed, step, function). Functions with several callers also restart per call (call place + count), 86
+  calls hooked. Extra draws on one PC then change nothing else. Restored when the state leaves 5 (level loading uses the shared seed). Offline unchanged.
+- Stutter online = waiting for inputs: the game sends its input 3 steps (100 ms) ahead, about the round trip through the relay. Now `net_send` sends 4 ahead
+  (host) or 5 (others; up to 8 after two waits in 10 s, down after a minute without one). Steps 0-5 start without an input (0x1EF582, NET_PRE): **must be
+  the same on all PCs**, so versions cannot be mixed. `steps_to_run` (hook at 0x68E96) counts the waits and lets a joined PC keep 2 inputs ready.
+  frame_limit is off online. The engine draws one picture per step: 30 fps is the most online.
+- Log: every check also has "inputs N ahead, waited .. times, .. ms, longest .." and `[sync] draws` (random numbers per function since the last check:
+  compare two logs for the function that differs). The last 300 steps are listed on both PCs when a match ends (sync_poll, every frame).
+- nettest.txt covers the random numbers, not the input delay (that needs a real session; a host cannot start alone: tests at 0xF30B2 and 0xF6307).

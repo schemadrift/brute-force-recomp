@@ -336,7 +336,8 @@ static void ms_screen(u16 *pb, u8 *an, XSTATE *s) {
     MS_CLEAR
     #undef MS_CLEAR
 }
-static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) {
+void sync_poll(void);
+static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
     menu_probe();
     pc_read(); PCSTATE p = g_pc; int have = g_pc_ok;   /* from the viewer */
     u16 b = 0; u8 an[8] = {0};
@@ -581,6 +582,7 @@ static u32 g_cap_lastvb, g_cap_ma_t, g_cap_ma_n, g_cap_cam_n, g_cap_bk_n;
 /* Nov 23: a time limit, not a wait for the next refresh. Waiting for the next vblank made any frame longer than one refresh wait for the
    one after (heavy scenes fell toward 30 - "frames went back to shit"). Now: at most one game frame per 16.67 ms on average; a late
    frame never waits, and the schedule catches up instead of halving. vblankcap.txt = the old wait for the next refresh. */
+static u32 g_nettest_(void);
 static void frame_limit(void) {
     IMP void WINAPI Sleep(DWORD); static s64 next, qf; s64 now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
     if (fattr_cached("vblankcap.txt") != 0xFFFFFFFF) { extern u32 g_vblanks; static u32 lv; u32 t0 = GetTickCount(); while (*(volatile u32 *)&g_vblanks == lv && GetTickCount() - t0 < 20) Sleep(0); lv = *(volatile u32 *)&g_vblanks; return; }
@@ -1239,7 +1241,7 @@ void cam_after(u8 *cam) {
            nofpscap.txt / nocapbackup.txt = off. [cap] log line every 5 s: calls/s of each hook. */
         u32 now = GetTickCount(); g_cap_cam_n++;
         if (fattr_cached("nofpscap.txt") == 0xFFFFFFFF && fattr_cached("nocapbackup.txt") == 0xFFFFFFFF) {
-            frame_limit(); g_cap_bk_n++; }
+            if (!g_online || g_nettest_()) frame_limit(); g_cap_bk_n++; }   /* (online: the steps set the pace, a wait here only delays them) */
         { static u32 tl; if (!tl) tl = now; if (now - tl >= 5000) { u32 s = (now - tl) / 1000; out("  [cap] mouse_apply/s "); dec(g_cap_ma_n / s); out(" player camera/s "); dec(g_cap_cam_n / s); out(" backup waits/s "); dec(g_cap_bk_n / s); out("\r\n"); g_cap_ma_n = g_cap_cam_n = g_cap_bk_n = 0; tl = now; } } }
     if (g_online) {   /* online: the game's own camera (it picks each player's target, +0x5E4, so it is part of what every PC must agree on), its own aiming */
         if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { u32 *pd = gpu_pad(); if (pd) pd[55] = GetTickCount() | 1; }
