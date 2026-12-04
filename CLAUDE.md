@@ -317,6 +317,12 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   Missions without chapters (Dec 3): the game hides RESTART CHAPTER and moves AIMING and QUIT up (0xF7420), which put QUIT above our entries
   while the keys reach it last ("skips over quit"); input.c pause_order puts KEY BINDINGS, MOUSE SENSITIVITY, QUIT below AIMING.
 - Dec 3: no DEMOS on the title screen (user). The game hides that button itself when demos.xbe is missing; input_patch removes the jne at 0xF8A88 so it always does (all languages, no menu file change).
+- Dec 3 (online: "No online games currently available" although every answer arrived): the searching game's list filter (0xF18F0) compares the
+  host's region, 4 bits in the match answer (+0x220 bits 4-7), with its own XGetGameRegion (0x2F5C41, kept at 0x3BC934). The loader gave region
+  0x10000 (real North America = 1), so 0 was sent and never matched. kernel.c ExQueryNonVolatileSetting 0x104 = 1 now. Both players need the fix.
+  Tested with a stand-in host (a script in a private relay room: the recorded 714-byte answer with the search's session id + time copied in, signed
+  HMAC-SHA1(key, nonce nonce type payload), first 10 bytes): the match lists, and Select sends the XNet key exchange (298 bytes). The join itself
+  with 2 real PCs is still untested. Network objects: game net = [0x46995C] (+0x24 count, +0x28 found sessions), handler 0x1EF990.
 - HUD corner move and text (Dec 2): the SQUAD KILLED screen keeps the player camera running (pad[55] says gameplay), so hud_move shifted
   its letters in the radar area ("DNA Se|quences", "Clone Squad"). hud_move now skips font quads (256x512) and icon quads next to them.
 - Milestone 103 (mouse in the menus, works): silver arrow cursor (bfview.c make_arrow); hovering an option highlights it, left click

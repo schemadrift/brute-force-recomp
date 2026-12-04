@@ -395,7 +395,7 @@ static void NTAPI HalRegisterShutdownNotification(void *r, u8 reg) { }
 static s32 NTAPI ExQueryNonVolatileSetting(u32 idx, u32 *type, void *val, u32 len, u32 *outLen) {
     out("  ExQueryNonVolatileSetting "); hex(idx); out("\r\n");
     if (type) *type = 4; memset_(val, 0, len);
-    if (idx == 0x104 && len >= 4) *(u32 *)val = 0x00010000;   /* XC_FACTORY_GAME_REGION: North America */
+    if (idx == 0x104 && len >= 4) *(u32 *)val = 1;   /* XC_FACTORY_GAME_REGION: North America = 1. Dec 3: was 0x10000; a match answer carries only 4 bits of it (0xF18F0), so every console refused every other's match */
     {   /* Milestone 97: the console's network address (each PC its own, net.c): factory setting 0x101, and at 0x40 of the whole EEPROM (0xFFFF) */
         void net_mac(u8 *m);
         /* the whole EEPROM (0xFFFF) also feeds the key of the game's signed option files: the address is in it only for the network
