@@ -2243,7 +2243,7 @@ static void pose_chain(u8 *bones, int left, float ang, const float *axis) {
 float g_body_gap;   /* aim yaw - the body's heading (radians), from the body turn below */
 void pose_apply(u8 *bones) {
     if (g_online) {   /* the bones place the muzzle and the hit shapes: only for the picture, put back after it (pic_end) */
-        extern u8 *g_pbones; extern u32 g_pic_on; void pic_body(u8 *); u8 *c = (u8 *)g_player_char; if (!c || !readable(c + 0x3F8, 4) || !readable(bones + 4, 4)) return; u32 lh = *(u32 *)(c + 0x3F8); if (lh <= 0x10000 || *(u32 *)(bones + 4) != lh - 56 * 0x80) return;
+        extern u8 *g_pbones; extern u32 g_pic_on; void pic_body(u8 *); u8 *c = (u8 *)g_player_char; int own_bones(u8 *, u8 *); if (!c || own_bones(c, bones) < 0) return;
         g_pbones = bones; if (g_pic_on) pic_body(bones); return; }
     {   /* probe: which threads build the player's palette, and which runs the player's input (mouse_apply) */
         extern u32 g_input_tid; static u32 tids[8], cnt[8], tl; u32 me = GetCurrentThreadId(); int k = 0; while (k < 8 && tids[k] && tids[k] != me) k++; if (k < 8) { tids[k] = me; cnt[k]++; }

@@ -465,4 +465,10 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   How the squad goes to the next chapter: 0x207FE0 -> game +0x1F4 (0x7ED30) -> 0x816F0 writes alive / health / weapons / ammo of each member to the campaign; 0x129080 reads them.
   `squad_patch` (netsync.h, also single-player; user: "respawn dead teammates"): dead members come back at the next chapter with full health and usual weapons. Within a chapter
   nothing is changed. The host's difficulty is now kept from chapter to chapter (sync_state cleared it at 5 -> 3).
+- Eleventh match (Dec 4, v0.118, two PCs): two chapter changes went through, the same world to the end. "Just crashed" was the Claude desktop app updating itself: the game had been
+  started from its shell. Start it with explorer.exe and the desktop shortcut.
+- Same match, "the body turns slower" (everyone but Tex, since the ninth match): the cause was in the picture. `pic_body` (turns the own body and guns by the mouse movement not played
+  yet, ~0.13 s) took only Tex's skeleton, with the left hand as part 56; Brutus has 28 (54 parts), Flint 51 (90), Hawk 55 (94). v0.119 (built, not yet played): `own_bones` finds
+  the bones through the left hand part (+0x3F8), `low_body` has the legs of each skeleton. Picture only, the steps are unchanged. Log: "[body] picture: skeleton with left hand N, parts M".
+  Single-player arm poses (sprint) still know only Tex's skeleton.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.

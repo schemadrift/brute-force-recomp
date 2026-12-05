@@ -361,7 +361,8 @@ static float g_dr_save[12], *g_dr_node;
    not wait for that: the aim and the player's own character are turned by all mouse movement that is not played yet. The two cameras stand at different places,
    so the aim that is sent is turned a little (g_cv_*) to let the game's shot go to the point under our crosshair. nolead.txt = the game's camera. */
 u32 g_pic_on, g_pic_t, g_fx_n; static u8 *g_pic_cm; static u8 *g_pic_c; static float g_pic_A[9], g_pic_vp, g_pic_W[12], *g_pic_blk;
-typedef struct { float *p; int held; u32 was[12], now[12]; } PicT; static PicT g_pic_b[90 + 4 * 8];
+#define PIC_N 128   /* the most bones */
+typedef struct { float *p; int held; u32 was[12], now[12]; } PicT; static PicT g_pic_b[PIC_N + 4 * 8];
 static float g_pic_X[2][12], g_pic_Z[12]; static u32 g_pic_Xok;   /* the turn of this picture: legs and hips, upper body and guns (rows: rotation | place) */
 static void pic_mul(const float *X, const float *m, float *o, int part) {   /* bones: rows of 4 with the place in the 4th; parts: 3x3, then the place */
     int w = part ? 3 : 4; float T[3]; for (int r = 0; r < 3; r++) T[r] = part ? m[9 + r] : m[r * 4 + 3];
@@ -377,9 +378,18 @@ static float pic_wrap(float a) { while (a > 3.14159f) a -= 6.28318f; while (a < 
 static u8 *held_gun(u8 *c) {   /* the gun in his hands: one of his weapons that the weapon holder (+0x2E8) has as the current one */
     extern u8 *g_pweapons[4]; u8 *h = *(u8 **)(c + 0x2E8); if ((u32)h < 0x10000 || !readable(h + 0x164, 0x38)) return 0;
     for (int i = 0; i < 2; i++) { u8 *w = *(u8 **)(h + (i ? 0x164 : 0x198)); if (w) for (int k = 0; k < 4; k++) if (g_pweapons[k] == w && readable(w + 0x6C, 4)) return w; } return 0; }
+/* The player's skeletons (Dec 4; objects-common.xmb): every character has its own. The left hand (+0x3F8) is part 56 of Tex, 28 of Brutus, 51 of Flint, 55 of Hawk; until v0.118
+   only Tex's was accepted here, so the others' bodies and guns stayed behind the picture's aim by the delay of the inputs. Pelvis 1 and spine 5 are the same in all.
+   The number of the left hand, or -1 if these are not the bones of the character. */
+int own_bones(u8 *c, u8 *bones) {
+    if (!readable(c + 0x3F8, 4) || !readable(bones, 76)) return -1; u32 d = *(u32 *)(c + 0x3F8) - *(u32 *)(bones + 4);
+    if ((d & 0x7F) || d >= PIC_N * 0x80 || d < 5 * 0x80 || !readable(bones + (d >> 7) * 72, 72) || *(u32 *)(bones + (d >> 7) * 72 + 4) != *(u32 *)(c + 0x3F8)) return -1; return (int)(d >> 7); }
+static u32 low_body(int hand) { return hand == 56 ? 0x57BDFu : hand == 28 ? 0x1B6DFu : hand == 51 ? 0x56DFu : hand == 55 ? 0x15BDFu : 0; }   /* legs and hips, a bit for each part; everything else is the upper body */
 void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in the picture only */
     u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
-    u32 lh = *(u32 *)(c + 0x3F8); if (!bones || !readable(bones, 8 + 90 * 72) || *(u32 *)(bones + 4) != lh - 56 * 0x80) return;
+    int hand = bones ? own_bones(c, bones) : -1, nb = 0; if (hand < 0) return; u32 low = low_body(hand), b0 = *(u32 *)(bones + 4);
+    { static u8 *sb; static u32 s0; static int sn; if (bones != sb || b0 != s0) { while (nb < PIC_N && readable(bones + nb * 72, 72) && *(u32 *)(bones + nb * 72 + 4) == b0 + nb * 0x80) nb++; sb = bones; s0 = b0; sn = nb; } nb = sn; }
+    { static int lh; if (hand != lh) { lh = hand; out("  [body] picture: skeleton with left hand "); dec(hand); out(", parts "); dec(nb); out(low ? "" : " (unknown: turned as a whole)"); out(g_crlf); } }
     float *A = (float *)(c + 0x5BC), *W = char_xf(c), d = atan2_ext(A[6], A[0]) - atan2_ext(W[6], W[0]); while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f;
     static float S[3]; float *h = (float *)(bones + 8 + 72); if (!g_pic_b[1].held || !pic_same((u32 *)h, g_pic_b[1].now)) { S[0] = h[3]; S[1] = h[7]; S[2] = h[11]; }   /* about the hips */
     if (!g_pic_Xok) {   /* once for each picture: turned by the yaw about the hips; the upper body and the guns first by the up / down movement not played yet, about the spine.
@@ -391,14 +401,14 @@ void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in 
                right (the upper body stayed behind and leaned over) */
             static float px, pz, sp, kk; static u32 pt; u32 nw = GetTickCount(), dt = nw - pt; if (dt > 500) { px = W[9]; pz = W[11]; sp = 0; pt = nw; }
             else if (dt >= 50) { float x = W[9] - px, z = W[11] - pz; sp = sqrt_(x * x + z * z) * 1000.0f / (float)dt; px = W[9]; pz = W[11]; pt = nw; }
-            float goal = (g_fire_t && nw - g_fire_t < 600) || (g_aiming && !g_sprinting) || sp < 0.7f ? 1.0f : 0.0f; static u32 kt; float st = (float)(nw - kt) * 0.008f; kt = nw; if (st > 1.0f) st = 1.0f; kk += (goal - kk) * st; rel *= kk; }
+            float goal = (g_fire_t && nw - g_fire_t < 600) || (g_aiming && !g_sprinting) || sp < 0.7f ? 1.0f : 0.0f; static u32 kt; float st = (float)(nw - kt) * 0.008f; kt = nw; if (st > 1.0f) st = 1.0f; kk += (goal - kk) * st; rel *= kk; if (!low) rel = 0; }
         pic_turn(g_pic_X[0], d, S); pic_turn(g_pic_X[1], d - rel, S); pic_turn(g_pic_Z, d - lag, S); float *Pv = part_pos(bones, 5), e = g_view_pitch + g_cv_p - *(float *)(c + 0x5F4);
-        if (g_mp_on && Pv && !g_sprinting && e == e && (e > 0.0005f || e < -0.0005f)) { if (e > 0.6f) e = 0.6f; if (e < -0.6f) e = -0.6f; float ax[3] = {W[0], 0, W[6]}, l = sqrt_(ax[0] * ax[0] + ax[2] * ax[2]), Q[9], P[12]; ax[0] /= l; ax[2] /= l; rot_axis(Q, ax, e);
+        if (g_mp_on && low && Pv && !g_sprinting && e == e && (e > 0.0005f || e < -0.0005f)) { if (e > 0.6f) e = 0.6f; if (e < -0.6f) e = -0.6f; float ax[3] = {W[0], 0, W[6]}, l = sqrt_(ax[0] * ax[0] + ax[2] * ax[2]), Q[9], P[12]; ax[0] /= l; ax[2] /= l; rot_axis(Q, ax, e);
             for (int i = 0; i < 3; i++) { P[i * 4 + 3] = Pv[i]; for (int k = 0; k < 3; k++) { P[i * 4 + k] = Q[i * 3 + k]; P[i * 4 + 3] -= Q[i * 3 + k] * Pv[k]; } } float t[12]; pic_mul(g_pic_X[1], P, t, 0); for (int k = 0; k < 12; k++) g_pic_X[1][k] = t[k]; pic_mul(g_pic_Z, P, t, 0); for (int k = 0; k < 12; k++) g_pic_Z[k] = t[k]; } }
     u8 *pn[4 * 8]; for (int k = 0; k < 4; k++) pic_nodes(g_pweapons[k], pn + k * 8);
-    for (int i = 0; i < 90 + 4 * 8; i++) { PicT *t = &g_pic_b[i]; float *p; if (i < 90) p = (float *)(bones + 8 + i * 72); else { u8 *q = pn[i - 90]; if (!q) continue; p = (float *)(q + 0x14); }
+    for (int i = 0; i < PIC_N + 4 * 8; i++) { PicT *t = &g_pic_b[i]; float *p; if (i < PIC_N) { if (i >= nb) continue; p = (float *)(bones + 8 + i * 72); } else { u8 *q = pn[i - PIC_N]; if (!q) continue; p = (float *)(q + 0x14); }
         if (t->held && t->p == p && pic_same((u32 *)p, t->now)) continue;
-        t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; int up = i >= 90; for (u32 k = 0; k < sizeof upper_body && !up; k++) up = upper_body[k] == i; pic_mul(g_pic_X[up], (float *)t->was, (float *)t->now, i >= 90); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
+        t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; int up = i >= 32 || !(low >> i & 1); pic_mul(g_pic_X[up], (float *)t->was, (float *)t->now, i >= PIC_N); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
 /* the muzzle flash and other effects at the player's guns: the effect system draws them with the camera's matrix, so that is turned the other way while
    one of them is drawn (slot +0x64 of the effects, 0x21BCC0); their own place stays, the steps use it */
 static u32 (__thiscall *g_fx_draw)(u8 *, u8 *);
@@ -471,7 +481,7 @@ static void pic_begin(u8 *cm, float *n) {
     pic_body(g_pbones); }
 static void pic_end(void) {
     if (!g_pic_on) return; g_pic_on = 0; *(float *)(g_pic_c + 0x72C) = g_pic_fade; float *A = (float *)(g_pic_c + 0x5BC); for (int i = 0; i < 9; i++) A[i] = g_pic_A[i]; g_view_pitch = g_pic_vp; for (int i = 0; i < 12; i++) g_pic_blk[i] = g_pic_W[i];
-    for (int i = 0; i < 90 + 4 * 8; i++) { PicT *t = &g_pic_b[i]; if (t->held && pic_same((u32 *)t->p, t->now)) for (int k = 0; k < 12; k++) ((u32 *)t->p)[k] = t->was[k]; t->held = 0; } }
+    for (int i = 0; i < PIC_N + 4 * 8; i++) { PicT *t = &g_pic_b[i]; if (t->held && pic_same((u32 *)t->p, t->now)) for (int k = 0; k < 12; k++) ((u32 *)t->p)[k] = t->was[k]; t->held = 0; } }
 static u32 g_shift;   /* replay: the second character of netreplay.txt, '1'-'9': the game's memory blocks lie elsewhere, as on another PC */
 static u32 g_fill, g_fills; static u8 *(__cdecl *g_malloc0)(u32);   /* '7' / '8' / '9' there: new memory and the unused stack are filled with 0 / 0.5 / 0xFF at every step: the fight must not change */
 static u8 *__cdecl malloc_fill(u32 n) { u8 *q = g_malloc0(n); if (q) { u32 v = g_fill == 1 ? 0 : g_fill == 2 ? 0x3F000000u : 0xFFFFFFFFu; for (u32 i = 0; i + 4 <= n; i += 4) *(u32 *)(q + i) = v; g_fills++; } return q; }
