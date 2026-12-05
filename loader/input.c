@@ -68,12 +68,12 @@ u8 *menu_system(void) {
     return ((u8 *(__thiscall *)(void *))vt[0x78 / 4])(ui); }
 /* Milestone 103 probe (menusel.txt): the top menu object (the list's last node +8) every 150 ms: its small whole numbers (< 64)
    that changed since the last look, and the same one level down (pointer fields to readable memory) -> the log */
+static u8 *menu_top(void);
 void menu_sel_probe(void) {
     {   /* Milestone 103: the open menu's busy flag (+0x88: 1 while it animates a move, 0 when it takes the next press) for the
            viewer's mouse stepping: RING pad[57] = 1 + flag (0 = no menu) */
         u32 *pd = gpu_pad(); if (pd) { u32 st = 0; u8 *m = menu_system();
-            if (m && readable(m + 8, 4)) { u8 *sen = *(u8 **)(m + 8); if (sen && readable(sen + 4, 4)) { u8 *node = *(u8 **)(sen + 4);
-                if (node && node != sen && readable(node + 8, 4)) { u8 *mo = *(u8 **)(node + 8); if (mo && readable(mo + 0x88, 4)) st = 1 + (*(u32 *)(mo + 0x88) ? 1 : 0); } } }
+            (void)m; u8 *mo = menu_top(); if (mo && readable(mo + 0x88, 4)) st = 1 + (*(u32 *)(mo + 0x88) ? 1 : 0);
             pd[57] = st; } }
     static u32 on = 2, tl; if (on == 2) on = fattr_cached("menusel.txt") != 0xFFFFFFFF; if (!on) return;
     u32 now = GetTickCount(); if (now - tl < 150) return; tl = now;
@@ -156,12 +156,23 @@ static const char *kb_name(u32 vk, char *buf) {   /* a short readable name for a
     if (!vk) return "(none)";
     buf[0] = 'K'; buf[1] = 'e'; buf[2] = 'y'; buf[3] = ' '; { u32 v = vk; buf[4] = (char)(0x30 + v / 100); buf[5] = (char)(0x30 + v / 10 % 10); buf[6] = (char)(0x30 + v % 10); buf[7] = 0; } return buf; }
 u8 *menu_system(void);
-static u8 *menu_top(void) {   /* the top (most recently opened) menu object, or 0; its name hash is at +0x24 */
+/* Dec 4 (eighth match: "when he pauses it shouldn't affect other players"). Online every PC has every player's menus: the game opens the pause menu for
+   whoever pressed START, and one of a player on another PC (menu +0x28 bit 0x20, passed on to the menus opened from it at 0xFC2C0) is kept 2048 px off the
+   screen and makes no sound. The loader took those for this PC's own: the friend's pause stopped this player's mouse, his KEY BINDINGS screen took the
+   keyboard and its keys could be changed from here. Only this PC's own menus count. */
+static int menu_mine(u8 *mo) {   /* mo: readable to +0x68 */
+    if (!g_online) return 1;
+    int other = (mo[0x28] & 0x20) != 0; u32 dv = *(u32 *)(mo + 0x60) - 8;   /* the menu's device: player + 8. That player's controller: [[[0x469948] + 0x22C + n * 4] + 0xC4] + 0xBC, 4 = on another PC (the game's test, 0x8B880) */
+    if (!other && dv >= 1 && dv <= 8) { u8 *w = *(u8 **)0x469948; if (w && readable(w + 0x22C + dv * 4, 4)) { u8 *q = *(u8 **)(w + 0x22C + dv * 4); if (q && readable(q + 0xC4, 4)) { u8 *c = *(u8 **)(q + 0xC4); if (c && readable(c + 0xBC, 4) && *(u32 *)(c + 0xBC) == 4) other = 1; } } }
+    if (other) { static u32 last, nl; u32 nm = *(u32 *)(mo + 0x24); if (nm != last && nl < 40) { last = nm; nl++; out("  [pause] menu "); hex(nm); out(" belongs to a player on another PC: left alone\r\n"); } }
+    return !other; }
+static u8 *menu_top(void) {   /* this PC's top (most recently opened) menu object, or 0; its name hash is at +0x24 */
     u8 *m = menu_system(); if (!m || !readable(m + 8, 4)) return 0; u8 *sen = *(u8 **)(m + 8); if (!sen || !readable(sen, 12)) return 0;
-    u8 *nd = *(u8 **)(sen + 4); if (!nd || nd == sen || !readable(nd, 12)) return 0; u8 *mo = *(u8 **)(nd + 8); return mo && readable(mo, 0x28) ? mo : 0; }
-static int menu_is_open(u32 name) {   /* a menu of this name is open, on top or under others */
+    int k = 0; for (u8 *nd = *(u8 **)(sen + 4); nd && nd != sen && k < 32 && readable(nd, 12); nd = *(u8 **)(nd + 4), k++) { u8 *mo = *(u8 **)(nd + 8); if (!mo || !readable(mo, 0x68)) return 0; if (menu_mine(mo)) return mo; }
+    return 0; }
+static int menu_is_open(u32 name) {   /* a menu of this name is open on this PC, on top or under others */
     u8 *m = menu_system(); if (!m || !readable(m + 8, 4)) return 0; u8 *sen = *(u8 **)(m + 8); if (!sen || !readable(sen, 12)) return 0;
-    int k = 0; for (u8 *nd = *(u8 **)sen; nd && nd != sen && k < 16 && readable(nd, 12); nd = *(u8 **)nd, k++) { u8 *mo = *(u8 **)(nd + 8); if (mo && readable(mo, 0x28) && *(u32 *)(mo + 0x24) == name) return 1; }
+    int k = 0; for (u8 *nd = *(u8 **)sen; nd && nd != sen && k < 32 && readable(nd, 12); nd = *(u8 **)nd, k++) { u8 *mo = *(u8 **)(nd + 8); if (mo && readable(mo, 0x68) && *(u32 *)(mo + 0x24) == name && menu_mine(mo)) return 1; }
     return 0; }
 static int kb_text_ok(u8 *p) {   /* the control's text (string at +0x60) still reads "Load" (the panel's starting text): inline or through a pointer */
     if (!readable(p + 0x60, 0x10)) return 0;
@@ -355,6 +366,7 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
         if (kb_key(KB_DUP)) b |= 1; if (kb_key(KB_DDOWN)) b |= 2; if (kb_key(KB_DLEFT)) b |= 4; if (kb_key(KB_DRIGHT)) b |= 8;
         /* Esc: START (pause) in gameplay, B (Back) in the menus (user). Gameplay = the camera heartbeat pad[55] seen in the last 0.3 s */
         static u32 esc_mode; int esc = key(0x1B), play = 0; { u32 *pd = gpu_pad(); if (pd && pd[55]) play = (s32)(GetTickCount() - pd[55]) < 300; }
+        if (play && g_online && menu_is_open(0xfdcd29b4u)) play = 0;   /* online the match goes on behind the player's own pause menu */
         if (!esc) esc_mode = 0; else if (!esc_mode) esc_mode = play ? 1 : 2;   /* decided when pressed, kept while held */
         if (esc_mode == 1 || key(0x0D)) b |= 0x10; if (kb_key(KB_BACKBTN)) b |= 0x20; if (kb_key(KB_L3)) b |= 0x40; if (kb_key(KB_R3)) b |= 0x80;
         if (kb_key(KB_A)) an[0] = 255; if (kb_key(KB_B) || esc_mode == 2) an[1] = 255;

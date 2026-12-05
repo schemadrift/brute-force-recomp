@@ -1572,6 +1572,7 @@ static void menu_glyph(u32 mode, u32 n, f32 *v) {
     f32 *c = v + 3 * 4; s32 r = (s32)(c[0] * 255), g = (s32)(c[1] * 255), b = (s32)(c[2] * 255), a = (s32)(c[3] * 255); if (a < 200) return;
     int cls = (r > 18 && r < 42 && g > 98 && g < 122 && b > 138 && b < 162) ? 1 : (r > 203 && g > 224 && b > 239) ? 2 : 0; if (!cls) return;
     f32 x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; for (u32 k = 0; k < 4; k++) { f32 *q = v + k * 64; if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
+    if (x0 >= 640 || x1 <= 0) return;   /* off the screen: the menus of the players on other PCs (2048 px to the right) are not this player's options */
     for (u32 i = 0; i < g_mcurn; i++) { MOPT *L = &g_mcur[i];
         if (!(y1 < L->y0 + 4 || y0 > L->y1 - 4) && x0 <= L->x1 + 14 && x1 >= L->x0 - 14) { if (x0 < L->x0) L->x0 = x0; if (x1 > L->x1) L->x1 = x1; if (y0 < L->y0) L->y0 = y0; if (y1 > L->y1) L->y1 = y1; if (cls == 2) L->sel = 1; return; } }
     if (g_mcurn < NMO) { MOPT *L = &g_mcur[g_mcurn++]; L->x0 = x0; L->y0 = y0; L->x1 = x1; L->y1 = y1; L->sel = cls == 2; } }

@@ -443,4 +443,11 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   itself is not looked into). pic_begin sets +0x72C to 1 for the picture, pic_end puts it back (log "[fade]"). Also `char_vis` (slot +0x88,
   0x126C10): the game leaves him out with its camera zoomed or against a wall (cam +0x194 < 0.15); seen just after zooming in or out (log "[vis]").
   Who is drawn: 0xE7850 (one object; lists 0x41B690 whole, 0x41B510 see-through).
+- Eighth match (Dec 4, v0.114; "when my friend pause it messed up the whole game"): the world stayed the same on both PCs to the end (step 6904).
+  Online every PC opens every player's menus (0x8C8C0; device = player + 8, menu +0x60). One of a player on another PC (0x8B880) gets menu +0x28 bit
+  0x20: kept 2048 px off the screen (0x1012E0), no sound (+0x66 bit 0), and menus opened from it inherit it (0xFC2C0). The loader took them for its own:
+  pad[126] stopped the mouse's movement and buttons in the viewer, and the friend's KEY BINDINGS screen took the keyboard (and could change this PC's keys).
+  v0.115 (built, not yet played with two players): `menu_mine` in input.c; menu_top / menu_is_open / pad[57] skip the others (log "[pause] menu ... belongs
+  to a player on another PC"); bfgl.c menu_glyph ignores text off the screen; Esc in the player's own online pause menu is B (was START: pad[55] keeps running).
+  QUIT (0x85090) handles one player at a time; not tested.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
