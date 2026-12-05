@@ -83,6 +83,10 @@ void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the 
    step, only from the record and the character, so the same on every PC. (atan2_ext is our own polynomial.) */
 static u32 g_nb_at[9];   /* the step a player's character was last handled in */
 int net_body(u8 *c) { NetP *p = net_of(c); if (!p || !(p->flags & 1) || (c[0x70] & 1)) return 0; u32 d = g_step() - g_nb_at[p - g_np]; if (d >= 2) return 0; static u8 *last; static u32 nl; if (c != last && nl < 40) { last = c; nl++; out("  [body] held to the aim: character "); hex((u32)c); out(g_crlf); } return 1; }
+/* ... and his shots: the guns aim at the point the game's camera looks at, and that camera turns toward the aim by at most 2 x the type's turn rate (+0x2D0) x step (0x7083E:
+   in half angles, so ~6 rad/s): measured 20-85 degrees behind the aim after a fast swipe, with the body already there. For every player's character with a mouse the camera is at the aim at once. */
+float __cdecl net_camrate(u8 *c) { return net_body(c) ? 1000.0f : *(float *)(*(u8 **)(c + 0xC) + 0x2D0) * 2.0f; }
+__attribute__((naked)) static void camrate_stub(void) { __asm__ volatile("pushl %eax\n\t call _net_camrate\n\t popl %eax\n\t movl 0xc(%eax), %ecx\n\t ret"); }
 void net_apply(u8 *pl, u8 *c) {   /* in CharacterType_HandlePlayerInput: only the record, the character and the fixed step length are used */
     if ((u32)pl < 0x10000) return; u32 n = *(u32 *)(pl + 0x18); if (n < 1 || n > 8) return; NetP *p = &g_np[n];
     for (int k = 1; k < 9; k++) if (g_np[k].c == c) g_np[k].c = 0; p->c = c; g_nb_at[n] = g_step();
@@ -475,6 +479,8 @@ __attribute__((naked)) static void draw_stub(void) { __asm__ volatile("pushal\n\
 static void net_patch(void) {
     diff_patch(); if (*(u32 *)0x394CBC == 0x21BCC0) { *(void **)&g_fx_draw = (void *)0x21BCC0; *(u32 *)0x394CBC = (u32)fx_draw; } else { out("Effects hook: bytes differ"); out(g_crlf); }
     if (*(u32 *)0x39DE60 == 0x126C10) { *(void **)&g_vis0 = (void *)0x126C10; *(u32 *)0x39DE60 = (u32)char_vis; } else { out("Visibility hook: bytes differ"); out(g_crlf); }
+    { u8 *p = (u8 *)0x7083E; static const u8 e[11] = {0x8B, 0x48, 0x0C, 0xD9, 0x81, 0xD0, 0x02, 0, 0, 0xDC, 0xC0}; int ok = 1; for (int k = 0; k < 11; k++) if (p[k] != e[k]) ok = 0;
+      if (ok) { p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)camrate_stub - 0x70843); for (int k = 5; k < 11; k++) p[k] = 0x90; } else { out("Camera turn hook: bytes differ"); out(g_crlf); } }
     if (hook_call(0x2318B5, 0x2312E0, trail_make) + hook_call(0x22F3A8, 0x22F1D0, shot_stub) != 2) { out("Trail and shot hooks: bytes differ"); out(g_crlf); }
     cpu_log(); { void swap_header(int); swap_header(1); HANDLE t = CreateThread(0, 0, nf_thread, 0, 0, 0); swap_header(0); if (t) CloseHandle(t); }
     if (fattr_cached("netload.txt") != 0xFFFFFFFF) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netload.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 1, &w, 0); CloseHandle(h); } g_noload = 1; g_seen = t[0] >= '0' && t[0] <= '2' ? (u32)(t[0] - '0') : 0; out("Old scene load; sight test "); dec(g_seen); out(g_crlf); } if (*(u32 *)0x126C60 == 0x5318EC83 && *(u8 *)0x126C64 == 0x56) { *(u8 *)0x126C60 = 0xE9; *(s32 *)0x126C61 = (s32)((u32)seen_stub - 0x126C65); out("Online: same scene load and sight for all PCs"); out(g_crlf); }

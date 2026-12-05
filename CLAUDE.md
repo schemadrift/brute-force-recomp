@@ -454,4 +454,8 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   same pace as the aim, shots take a second to go where aiming". Measured live (lag.py in the session): body up to ~48 degrees behind the aim (+0x5FC 0-12.6 rad/s by motion);
   an idle gun points anywhere until the shooting pose is reached. v0.116 (built, not yet played): `net_body` (netsync.h) lets `body_target` hold every player's
   character to its aim online too, as part of the step; `shot_tight` takes a shot up to ~78 degrees off the aim point (was ~26). Changes the steps: all players need it.
+- Tenth match (Dec 4, v0.116, two PCs, still in step at 21,000+): "better but they still lag behind a bit, Tex works fine". Measured: the body is at the aim (0.0 degrees), the
+  guns' aim point (weapon +0x1EC, set from the game's camera at 0x11AA20) is 20-85 degrees behind after a fast swipe: FollowCamera_Update turns at most type +0x2D0 x 2 x dt
+  in half angles (0x7083E, limit in 0x73E40) = ~6 rad/s. v0.117 (built, not yet played): `net_camrate` lifts that for every player's character, in the step. Why Tex looked
+  fine is not known (his +0x2D0 was not compared). All players need the same version.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
