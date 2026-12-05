@@ -410,7 +410,7 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   both PCs (`[world] FIRST DIFFERENCE`) with all characters, and netdiff1/2/4.bin is written; `tools/netdiff.py A B` compares two PCs' files. The check line says
   "world the same up to step N". Start-up log: program, CPU (trigonometry, powers) and game file fingerprints, which must be equal on both PCs.
 
-### Online play: the sixth match, difficulty and our camera (Dec 4, v0.112; built, not yet played)
+### Online play: the sixth match, difficulty and our camera (Dec 4, v0.112)
 - The match (v0.111) differed first at step 902: the same shot did exactly 1.4 times the damage on the host (43.26 / 30.90). Cause (by the numbers; the other
   PC's setting was not seen): **difficulty**. 0x7C720 = the campaign's difficulty of this PC (Easy -4, Normal 0, Hard 4; setter 0x7C750); 0x125600 makes
   characters take 1 +/- 0.1 x that damage, triggers and the AI's aim read it too. The session brings the host's value (0x1EEF81), but the PCs still differed.
@@ -423,3 +423,15 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   The game's camera turns at ~6 rad/s at most, so a picture built on it trails fast swipes.
 - netreplay.txt: first character 8 = the picture looks backwards; second character 1-6 = memory elsewhere, 7 / 8 / 9 = new memory and stack filled (0, 0.5, 0xFF).
 - Hardware watch points work from outside with Wow64SetThreadContext plus a recorder in first_chance (a debugger cannot attach, error 193).
+
+### Online play: the seventh match, guns, effects and grouping (Dec 4, v0.113; seen only in solo test mode, not yet played online)
+- The match (v0.112) did not end by itself: both PCs had the same world for 18,196 steps (~5 minutes). Wrong was only the picture: barrel, muzzle flash and tracers.
+- A gun's pieces: first node weapon +0x6C, children in the pointer vector +0x4C..+0x50 (`pic_nodes`); the muzzle is at the node's -z.
+- Effects (vtable 0x394C58, +0x64 draw = 0x21BCC0) are drawn with the camera node's matrix: `fx_draw` turns that matrix while an effect at the player's muzzle is drawn.
+  Trails (made at 0x2318B5) keep the turn of the first picture they are in (`Trail`), else they swing along with the gun.
+- The game has already turned the gun toward the aim of the step; the upper body is turned that much less (`rel` in pic_body), but only while shooting, aiming or
+  standing: carried in a run to the right the gun looks the same and the upper body leaned over.
+- Grouping: 0x2229B0 turns the direction (+0x25C + 12 x barrel) by a random angle in the accuracy cone at every update; 0x22E1D0 is only for pellets and bursts.
+  `shot_fix` (call at 0x22F3A8) brings it close to the line to the point aimed at (+0x1EC); part of the step, the button comes from the record. Shotguns
+  (type +0xDC > 1 and +0xD8 = 0) are left alone (user). The replay comparison between PCs was NOT run for this (stopped by the user): first suspect if v0.113 differs.
+- nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.

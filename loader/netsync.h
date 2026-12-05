@@ -45,6 +45,7 @@ static u32 diff_code(void) { if (g_nettest_()) { g_diff_own = diff_local(); g_di
 static void diff_rec(u32 f) { u32 k = f >> 5 & 7; if (k < 1 || k > 3) return; s32 v = (s32)k * 4 - 8; if (v == g_diff && g_diff_set) return; g_diff = v; g_diff_set = 1; diff_log(", from the host's inputs"); }
 static void diff_patch(void) { u8 *p = (u8 *)0x1EEF81; if (*(u32 *)0x7C720 == 0x3356018B && *(u8 *)0x7C724 == 0xF6 && *(u32 *)p == 0x023092FF && !*(u16 *)(p + 4)) {
         *(u8 *)0x7C720 = 0xE9; *(s32 *)0x7C721 = (s32)((u32)diff_stub - 0x7C725); p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)diff_session - (u32)(p + 5)); p[5] = 0x90; out("Online: the host's difficulty for all PCs"); } else out("Online difficulty: bytes differ"); out(g_crlf); }
+static u32 g_fire_t;   /* the player's fire button, last seen held in a step */
 static float g_net_pend; static s32 g_net_lx, g_net_ly; static int g_net_init; static u8 *g_net_pc;
 void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just before it is queued and sent (once per step) */
     for (int i = 0xA; i < 0x14; i++) rec[i] = 0;
@@ -67,7 +68,7 @@ void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just befor
     *(u16 *)(rec + 0xE) = (u16)f; *(u16 *)(rec + 0x12) = NET_MARK; }
 void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the step that is about to run */
     u32 n = *(u32 *)(dev + 0xC0); if (n < 1 || n > 8) return; NetP *p = &g_np[n]; int ok = *(u16 *)(rec + 0x12) == NET_MARK;
-    p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0; if (ok && p->c && p->c == (u8 *)g_player_char) g_mp_cur = p->flags >> 8 & 255;
+    p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0; if (ok && p->c && p->c == (u8 *)g_player_char) { g_mp_cur = p->flags >> 8 & 255; if (rec[9] > 30) g_fire_t = GetTickCount() | 1; }
     if (ok) diff_rec(p->flags);
     if (ok && p->step > 16) tr_peer(n, p->step - 16, *(u16 *)(rec + 0x10));
     u32 h = 2166136261u; for (int i = 0; i < 36; i++) h = (h ^ rec[i]) * 16777619u; p->hash = h; }
@@ -331,22 +332,80 @@ static float g_dr_save[12], *g_dr_node;
    cam_build, run before the picture is drawn; everything it changes is put back after it. The inputs are played 8-10 steps after they are made; the picture does
    not wait for that: the aim and the player's own character are turned by all mouse movement that is not played yet. The two cameras stand at different places,
    so the aim that is sent is turned a little (g_cv_*) to let the game's shot go to the point under our crosshair. nolead.txt = the game's camera. */
-u32 g_pic_on, g_pic_t; static u8 *g_pic_c; static float g_pic_A[9], g_pic_vp, g_pic_W[12], *g_pic_blk;
-typedef struct { float *p; int held; u32 was[12], now[12]; } PicT; static PicT g_pic_b[94];
-static void pic_rot(const float *m, float *o, float a, const float *S, int part) {   /* bones: rows of 4 with the place in the 4th; parts: 3x3, then the place */
-    float cs = cos_(a), sn = sin_(a); int w = part ? 3 : 4; const float *t[3]; float T[3]; for (int r = 0; r < 3; r++) t[r] = part ? &m[9 + r] : &m[r * 4 + 3];
-    for (int k = 0; k < 3; k++) T[k] = *t[k] - S[k]; float N[3] = {cs * T[0] - sn * T[2] + S[0], T[1] + S[1], sn * T[0] + cs * T[2] + S[2]};
-    for (int k = 0; k < 3; k++) { float x = m[k], y = m[w + k], z = m[2 * w + k]; o[k] = cs * x - sn * z; o[w + k] = y; o[2 * w + k] = sn * x + cs * z; }
-    for (int r = 0; r < 3; r++) o[part ? 9 + r : r * 4 + 3] = N[r]; }
+u32 g_pic_on, g_pic_t, g_fx_n; static u8 *g_pic_cm; static u8 *g_pic_c; static float g_pic_A[9], g_pic_vp, g_pic_W[12], *g_pic_blk;
+typedef struct { float *p; int held; u32 was[12], now[12]; } PicT; static PicT g_pic_b[90 + 4 * 8];
+static float g_pic_X[2][12], g_pic_Z[12]; static u32 g_pic_Xok;   /* the turn of this picture: legs and hips, upper body and guns (rows: rotation | place) */
+static void pic_mul(const float *X, const float *m, float *o, int part) {   /* bones: rows of 4 with the place in the 4th; parts: 3x3, then the place */
+    int w = part ? 3 : 4; float T[3]; for (int r = 0; r < 3; r++) T[r] = part ? m[9 + r] : m[r * 4 + 3];
+    for (int r = 0; r < 3; r++) { const float *q = X + r * 4; for (int k = 0; k < 3; k++) o[r * w + k] = q[0] * m[k] + q[1] * m[w + k] + q[2] * m[2 * w + k]; o[part ? 9 + r : r * 4 + 3] = q[0] * T[0] + q[1] * T[1] + q[2] * T[2] + q[3]; } }
+static void pic_turn(float *X, float a, const float *S) { float cs = cos_(a), sn = sin_(a), q[12] = {cs, 0, -sn, S[0] - cs * S[0] + sn * S[2], 0, 1, 0, 0, sn, 0, cs, S[2] - sn * S[0] - cs * S[2]}; for (int k = 0; k < 12; k++) X[k] = q[k]; }
 static int pic_same(const u32 *a, const u32 *b) { for (int k = 0; k < 12; k++) if (a[k] != b[k]) return 0; return 1; }
+static void pic_nodes(u8 *w, u8 **o) {   /* a gun's pieces: its first (+0x6C) and, piece by piece, what is attached to it (+0x4C..+0x50): the minigun's barrels, the muzzle */
+    for (int i = 0; i < 8; i++) o[i] = 0; if (!w || !readable(w + 0x6C, 4)) return; u8 *q = *(u8 **)(w + 0x6C); if ((u32)q < 0x10000 || !readable(q, 0x80)) return; o[0] = q; int n = 1;
+    for (int i = 0; i < n; i++) { u32 b = *(u32 *)(o[i] + 0x4C), e = *(u32 *)(o[i] + 0x50); if (b < 0x10000 || (b & 3) || e <= b || e - b > 64 || !readable((void *)b, e - b)) continue;
+        for (; b < e && n < 8; b += 4) { u8 *c = *(u8 **)b; if ((u32)c < 0x10000 || ((u32)c & 3) || !readable(c, 0x80)) continue; float *R = (float *)(c + 0x14), l = R[0] * R[0] + R[1] * R[1] + R[2] * R[2]; if (!(l > 0.5f && l < 2.0f)) continue;
+            int dup = 0; for (int k = 0; k < n; k++) if (o[k] == c) dup = 1; if (!dup) o[n++] = c; } } }
+static float pic_wrap(float a) { while (a > 3.14159f) a -= 6.28318f; while (a < -3.14159f) a += 6.28318f; return a; }
+static u8 *held_gun(u8 *c) {   /* the gun in his hands: one of his weapons that the weapon holder (+0x2E8) has as the current one */
+    extern u8 *g_pweapons[4]; u8 *h = *(u8 **)(c + 0x2E8); if ((u32)h < 0x10000 || !readable(h + 0x164, 0x38)) return 0;
+    for (int i = 0; i < 2; i++) { u8 *w = *(u8 **)(h + (i ? 0x164 : 0x198)); if (w) for (int k = 0; k < 4; k++) if (g_pweapons[k] == w && readable(w + 0x6C, 4)) return w; } return 0; }
 void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in the picture only */
     u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     u32 lh = *(u32 *)(c + 0x3F8); if (!bones || !readable(bones, 8 + 90 * 72) || *(u32 *)(bones + 4) != lh - 56 * 0x80) return;
     float *A = (float *)(c + 0x5BC), *W = char_xf(c), d = atan2_ext(A[6], A[0]) - atan2_ext(W[6], W[0]); while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f;
     static float S[3]; float *h = (float *)(bones + 8 + 72); if (!g_pic_b[1].held || !pic_same((u32 *)h, g_pic_b[1].now)) { S[0] = h[3]; S[1] = h[7]; S[2] = h[11]; }   /* about the hips */
-    for (int i = 0; i < 94; i++) { PicT *t = &g_pic_b[i]; float *p; if (i < 90) p = (float *)(bones + 8 + i * 72); else { u8 *w = g_pweapons[i - 90]; if (!w || !readable(w + 0x6C, 4)) continue; u8 *q = *(u8 **)(w + 0x6C); if ((u32)q < 0x10000 || !readable(q + 0x14, 0x30)) continue; p = (float *)(q + 0x14); }
+    if (!g_pic_Xok) {   /* once for each picture: turned by the yaw about the hips; the upper body and the guns first by the up / down movement not played yet, about the spine.
+        The game has already turned the gun toward the aim of the steps, away from the body (rel): the upper body is turned that much less, so the gun points where the camera looks */
+        g_pic_Xok = 1; float *B = g_pic_A, lag = pic_wrap(atan2_ext(B[6], B[0]) - atan2_ext(W[6], W[0])), rel = 0; u8 *hw = held_gun(c), *hn = hw ? *(u8 **)(hw + 0x6C) : 0;
+        if ((u32)hn > 0x10000 && readable(hn + 0x14, 0x30)) { float *G = (float *)(hn + 0x14); rel = pic_wrap(atan2_ext(-G[2], G[8]) - atan2_ext(W[6], W[0])); /* (its muzzle is at -z) */
+            float lo = lag < 0 ? lag : 0, hi = lag < 0 ? 0 : lag; if (!(rel > lo)) rel = lo; if (rel > hi) rel = hi; }
+        {   /* only while the gun is really pointed at something: shooting, aiming or standing. Running, it is carried across the body, which looks the same in a run to the
+               right (the upper body stayed behind and leaned over) */
+            static float px, pz, sp, kk; static u32 pt; u32 nw = GetTickCount(), dt = nw - pt; if (dt > 500) { px = W[9]; pz = W[11]; sp = 0; pt = nw; }
+            else if (dt >= 50) { float x = W[9] - px, z = W[11] - pz; sp = sqrt_(x * x + z * z) * 1000.0f / (float)dt; px = W[9]; pz = W[11]; pt = nw; }
+            float goal = (g_fire_t && nw - g_fire_t < 600) || (g_aiming && !g_sprinting) || sp < 0.7f ? 1.0f : 0.0f; static u32 kt; float st = (float)(nw - kt) * 0.008f; kt = nw; if (st > 1.0f) st = 1.0f; kk += (goal - kk) * st; rel *= kk; }
+        pic_turn(g_pic_X[0], d, S); pic_turn(g_pic_X[1], d - rel, S); pic_turn(g_pic_Z, d - lag, S); float *Pv = part_pos(bones, 5), e = g_view_pitch + g_cv_p - *(float *)(c + 0x5F4);
+        if (g_mp_on && Pv && !g_sprinting && e == e && (e > 0.0005f || e < -0.0005f)) { if (e > 0.6f) e = 0.6f; if (e < -0.6f) e = -0.6f; float ax[3] = {W[0], 0, W[6]}, l = sqrt_(ax[0] * ax[0] + ax[2] * ax[2]), Q[9], P[12]; ax[0] /= l; ax[2] /= l; rot_axis(Q, ax, e);
+            for (int i = 0; i < 3; i++) { P[i * 4 + 3] = Pv[i]; for (int k = 0; k < 3; k++) { P[i * 4 + k] = Q[i * 3 + k]; P[i * 4 + 3] -= Q[i * 3 + k] * Pv[k]; } } float t[12]; pic_mul(g_pic_X[1], P, t, 0); for (int k = 0; k < 12; k++) g_pic_X[1][k] = t[k]; pic_mul(g_pic_Z, P, t, 0); for (int k = 0; k < 12; k++) g_pic_Z[k] = t[k]; } }
+    u8 *pn[4 * 8]; for (int k = 0; k < 4; k++) pic_nodes(g_pweapons[k], pn + k * 8);
+    for (int i = 0; i < 90 + 4 * 8; i++) { PicT *t = &g_pic_b[i]; float *p; if (i < 90) p = (float *)(bones + 8 + i * 72); else { u8 *q = pn[i - 90]; if (!q) continue; p = (float *)(q + 0x14); }
         if (t->held && t->p == p && pic_same((u32 *)p, t->now)) continue;
-        t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; pic_rot((float *)t->was, (float *)t->now, d, S, i >= 90); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
+        t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; int up = i >= 90; for (u32 k = 0; k < sizeof upper_body && !up; k++) up = upper_body[k] == i; pic_mul(g_pic_X[up], (float *)t->was, (float *)t->now, i >= 90); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
+/* the muzzle flash and other effects at the player's guns: the effect system draws them with the camera's matrix, so that is turned the other way while
+   one of them is drawn (slot +0x64 of the effects, 0x21BCC0); their own place stays, the steps use it */
+static u32 (__thiscall *g_fx_draw)(u8 *, u8 *);
+/* the player's bullet trails (made at 0x2318B5): a trail leaves the gun of the picture toward the crosshair, with the turn of the first picture it is in, and
+   keeps that (turned with every picture it swung along with the gun) */
+typedef struct { u8 *e; u32 type; float age, X[12]; int set; } Trail; static Trail g_trail[32]; static u32 g_trail_i;
+static u32 (__stdcall *g_trail_mk)(u32, u32, u8 *, u32) = (u32 (__stdcall *)(u32, u32, u8 *, u32))0x2312E0;
+static u32 __stdcall trail_make(u32 w, u32 b, u8 *e, u32 dist) { u32 r = g_trail_mk(w, b, e, dist);
+    if (g_online && e && g_player_char && weapon_owner(w) == (u32)g_player_char) { for (int k = 0; k < 32; k++) if (g_trail[k].e == e) g_trail[k].e = 0; Trail *t = &g_trail[g_trail_i++ & 31]; t->e = e; t->type = *(u32 *)(e + 0xC); t->age = 0; t->set = 0; } return r; }
+static Trail *trail_of(u8 *e) { for (int k = 0; k < 32; k++) if (g_trail[k].e == e) { Trail *t = &g_trail[k]; float a = *(float *)(e + 0xA8); if (t->type != *(u32 *)(e + 0xC) || a < t->age) { t->e = 0; return 0; } t->age = a; return t; } return 0; }
+/* the grouping of the shots, about as in single player (aim_fix). The game turns every gun's direction by a random angle in its accuracy cone (0x2229B0, at each
+   update); just before a shot leaves (0x22F3A8) the direction is brought close to the line from the muzzle to the point aimed at (weapon +0x1EC). All of it is part
+   of the step and the button is in the player's record, so it is the same on every PC. Shotguns, the lock-on special and players without a mouse: the game's own */
+static void shot_tight(const float *T, const float *P, float *v, float R) {
+    float q[3], l = 0, m = 0, g = 0; for (int k = 0; k < 3; k++) { q[k] = T[k] - P[k]; l += q[k] * q[k]; } l = sqrt_(l); if (!(l > 1.0f)) return;
+    for (int k = 0; k < 3; k++) { q[k] /= l; g += q[k] * v[k]; } if (!(g > 0.9f)) return; float e[3]; for (int k = 0; k < 3; k++) { e[k] = v[k] - q[k]; m += e[k] * e[k]; }
+    m = sqrt_(m); g = R / (m + R); l = 0; for (int k = 0; k < 3; k++) { v[k] = q[k] + e[k] * g; l += v[k] * v[k]; } l = sqrt_(l); for (int k = 0; k < 3; k++) v[k] /= l;
+ }
+void shot_fix(u8 *w) {
+    if (!g_online) return; u8 *c = (u8 *)weapon_owner((u32)w), *ty = *(u8 **)(w + 0x228); if (!c) return; u32 f = net_flags(c), b = *(u32 *)(w + 0x1FC);
+    if ((f & 9) != 1 || b > 3 || !(w[0x224] & 1) || ty[0x170] || (*(s32 *)(ty + 0xDC) > 1 && *(float *)(ty + 0xD8) == 0.0f)) return;
+    float R = (f & 4) || *(u32 *)(c + 0x7A8) ? 0.0025f : 0.03f; shot_tight((float *)(w + 0x1EC), (float *)(w + 0x22C + b * 12), (float *)(w + 0x25C + b * 12), R);
+    if (w[0x225] & 2) shot_tight((float *)(w + 0x1EC), (float *)(w + 0x2DC), (float *)(w + 0x2E8), R); }
+__attribute__((naked)) static void shot_stub(void) { __asm__ volatile("pushal\n\t pushl %ecx\n\t call _shot_fix\n\t addl $4, %esp\n\t popal\n\t pushl $0x22F1D0\n\t ret"); }
+static u32 __thiscall fx_draw(u8 *e, u8 *vp) {
+    extern u8 *g_pweapons[4]; float *n = g_dr_node, sv[12]; int on = 0; const float *X = g_pic_X[1]; Trail *tr = g_online ? trail_of(e) : 0;
+    if (tr && n && *(u8 **)(vp + 0x8C) == g_pic_cm) {
+        if (!tr->set && g_pic_on && g_pic_Xok) { tr->set = 1; float *p = (float *)(e + 0x6C); for (int r = 0; r < 3; r++) { float *q = tr->X + r * 4; q[3] = X[r * 4 + 3]; for (int k = 0; k < 3; k++) { q[k] = g_pic_Z[r * 4 + k]; q[3] += (X[r * 4 + k] - q[k]) * p[k]; } } }
+        on = tr->set; X = tr->X; }
+    else if (g_pic_on && g_pic_Xok && n && *(u8 **)(vp + 0x8C) == g_pic_cm) { float *p = (float *)(e + 0x6C);
+        for (int k = 0; k < 4 && !on; k++) { u8 *w = g_pweapons[k]; if (!w || !readable(w + 0x22C, 0x30)) continue; for (int b = 0; b < 4 && !on; b++) { float *h = (float *)(w + 0x22C + b * 12), x = p[0] - h[0], y = p[1] - h[1], z = p[2] - h[2]; on = x * x + y * y + z * z < 0.5f; } } }
+    if (!on) return g_fx_draw(e, vp);
+    g_fx_n++; for (int k = 0; k < 12; k++) sv[k] = n[k];
+    for (int r = 0; r < 3; r++) { const float *q = sv + r * 3; for (int k = 0; k < 3; k++) n[r * 3 + k] = q[0] * X[k] + q[1] * X[4 + k] + q[2] * X[8 + k]; n[9 + r] = sv[9 + r] + q[0] * X[3] + q[1] * X[7] + q[2] * X[11]; }
+    u32 v = g_fx_draw(e, vp); for (int k = 0; k < 12; k++) n[k] = sv[k]; return v; }
 static void pic_begin(u8 *cm, float *n) {
     extern u32 g_mouse_on, g_eye_swap; extern float g_eye_follow[3], g_eye_follow_prev[3]; extern u8 *g_pbones; void cam_build(u8 *); u8 *cam_block(u8 *); int blk_has_rot(u8 *);
     u8 *c = (u8 *)g_player_char; if (!g_mouse_on || !net_of(c) || *(u8 **)(cm + 0x148) != c || fattr_cached("nolead.txt") != 0xFFFFFFFF) return;
@@ -360,7 +419,7 @@ static void pic_begin(u8 *cm, float *n) {
     float *A = (float *)(c + 0x5BC), cs = cos_(ty), sn = sin_(ty); for (int i = 0; i < 9; i++) g_pic_A[i] = A[i];
     for (int i = 0; i < 3; i++) { A[i] = g_pic_A[i] * cs + g_pic_A[6 + i] * sn; A[6 + i] = g_pic_A[6 + i] * cs - g_pic_A[i] * sn; }
     g_pic_vp = g_view_pitch; g_view_pitch += dp; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f;
-    g_pic_c = c; g_pic_on = 1; g_pic_t = GetTickCount() | 1; cam_build(cm);
+    g_pic_c = c; g_pic_cm = cm; g_pic_Xok = 0; g_pic_on = 1; g_pic_t = GetTickCount() | 1; cam_build(cm);
     for (int i = 0; i < 3; i++) { g_eye_follow_prev[i] = g_eye_follow[i]; g_eye_follow[i] = ge[i]; } g_eye_swap = 1;
     {   /* where the aim must point, so that the game's shot (from its own camera) meets the point under our crosshair */
         float T[3], D = 0, E[3] = {x[9] + (ge[0] - x[9]) * cs + (ge[2] - x[11]) * sn, ge[1], x[11] + (ge[2] - x[11]) * cs - (ge[0] - x[9]) * sn}; int ok = reticle_world(T);
@@ -372,7 +431,7 @@ static void pic_begin(u8 *cm, float *n) {
     pic_body(g_pbones); }
 static void pic_end(void) {
     if (!g_pic_on) return; g_pic_on = 0; float *A = (float *)(g_pic_c + 0x5BC); for (int i = 0; i < 9; i++) A[i] = g_pic_A[i]; g_view_pitch = g_pic_vp; for (int i = 0; i < 12; i++) g_pic_blk[i] = g_pic_W[i];
-    for (int i = 0; i < 94; i++) { PicT *t = &g_pic_b[i]; if (t->held && pic_same((u32 *)t->p, t->now)) for (int k = 0; k < 12; k++) ((u32 *)t->p)[k] = t->was[k]; t->held = 0; } }
+    for (int i = 0; i < 90 + 4 * 8; i++) { PicT *t = &g_pic_b[i]; if (t->held && pic_same((u32 *)t->p, t->now)) for (int k = 0; k < 12; k++) ((u32 *)t->p)[k] = t->was[k]; t->held = 0; } }
 static u32 g_shift;   /* replay: the second character of netreplay.txt, '1'-'9': the game's memory blocks lie elsewhere, as on another PC */
 static u32 g_fill, g_fills; static u8 *(__cdecl *g_malloc0)(u32);   /* '7' / '8' / '9' there: new memory and the unused stack are filled with 0 / 0.5 / 0xFF at every step: the fight must not change */
 static u8 *__cdecl malloc_fill(u32 n) { u8 *q = g_malloc0(n); if (q) { u32 v = g_fill == 1 ? 0 : g_fill == 2 ? 0x3F000000u : 0xFFFFFFFFu; for (u32 i = 0; i + 4 <= n; i += 4) *(u32 *)(q + i) = v; g_fills++; } return q; }
@@ -385,7 +444,8 @@ void draw_before(void) { heap_shift(); g_dr_node = 0; if (!g_online) return; u8 
 void draw_after(void) { pic_end(); if (g_dr_node) { for (int k = 0; k < 12; k++) g_dr_node[k] = g_dr_save[k]; g_dr_node = 0; } }
 __attribute__((naked)) static void draw_stub(void) { __asm__ volatile("pushal\n\t call _draw_before\n\t popal\n\t movl $0x69340, %edx\n\t call *%edx\n\t pushal\n\t call _draw_after\n\t popal\n\t ret"); }
 static void net_patch(void) {
-    diff_patch();
+    diff_patch(); if (*(u32 *)0x394CBC == 0x21BCC0) { *(void **)&g_fx_draw = (void *)0x21BCC0; *(u32 *)0x394CBC = (u32)fx_draw; } else { out("Effects hook: bytes differ"); out(g_crlf); }
+    if (hook_call(0x2318B5, 0x2312E0, trail_make) + hook_call(0x22F3A8, 0x22F1D0, shot_stub) != 2) { out("Trail and shot hooks: bytes differ"); out(g_crlf); }
     cpu_log(); { void swap_header(int); swap_header(1); HANDLE t = CreateThread(0, 0, nf_thread, 0, 0, 0); swap_header(0); if (t) CloseHandle(t); }
     if (fattr_cached("netload.txt") != 0xFFFFFFFF) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netload.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 1, &w, 0); CloseHandle(h); } g_noload = 1; g_seen = t[0] >= '0' && t[0] <= '2' ? (u32)(t[0] - '0') : 0; out("Old scene load; sight test "); dec(g_seen); out(g_crlf); } if (*(u32 *)0x126C60 == 0x5318EC83 && *(u8 *)0x126C64 == 0x56) { *(u8 *)0x126C60 = 0xE9; *(s32 *)0x126C61 = (s32)((u32)seen_stub - 0x126C65); out("Online: same scene load and sight for all PCs"); out(g_crlf); }
     if (fattr_cached("norsqrt.txt") == 0xFFFFFFFF) { out("Exact square roots: "); dec(rs_patch()); out(" of "); dec(sizeof g_rs / sizeof g_rs[0]); out("\r\n"); }
