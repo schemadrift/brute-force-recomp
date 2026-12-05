@@ -434,4 +434,13 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
 - Grouping: 0x2229B0 turns the direction (+0x25C + 12 x barrel) by a random angle in the accuracy cone at every update; 0x22E1D0 is only for pellets and bursts.
   `shot_fix` (call at 0x22F3A8) brings it close to the line to the point aimed at (+0x1EC); part of the step, the button comes from the record. Shotguns
   (type +0xDC > 1 and +0xD8 = 0) are left alone (user). The replay comparison between PCs was NOT run for this (stopped by the user): first suspect if v0.113 differs.
+- The v0.113 match did not end by itself either. Found there: no turning for ~5 s after switching to Flint and in her special. Causes: the loader sent no mouse at all
+  while lock_mode() (flag 8) was on, and the game ignores turning while a lock target (+0x638) or the walk to a target (+0x604: 1-3, 5.0 s limit at +0x620, 0x120290) is
+  set, which a character can still have from the AI. v0.114 (built, not yet played): with flag 8 the record's pitch is a change, not a value; a mouse turn
+  ends both states in net_apply (0xC4F10) and hides the special's target for 30 steps (`net_turning`). Log: "[sync] ... turned, target let go".
+  The player's character came and went while aiming / shooting / in the special: 0x11BE80 fades him (+0x72C 1 -> 0.5-0.65, measured live)
+  while the GAME's camera is near (~1.6 m), and below 1 he is drawn by the see-through path, where the viewer showed nothing (that path
+  itself is not looked into). pic_begin sets +0x72C to 1 for the picture, pic_end puts it back (log "[fade]"). Also `char_vis` (slot +0x88,
+  0x126C10): the game leaves him out with its camera zoomed or against a wall (cam +0x194 < 0.15); seen just after zooming in or out (log "[vis]").
+  Who is drawn: 0xE7850 (one object; lists 0x41B690 whole, 0x41B510 see-through).
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
