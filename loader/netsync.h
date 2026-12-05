@@ -78,9 +78,14 @@ void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the 
     if (ok) diff_rec(p->flags);
     if (ok && p->step > 16) tr_peer(n, p->step - 16, *(u16 *)(rec + 0x10));
     u32 h = 2166136261u; for (int i = 0; i < 36; i++) h = (h ^ rec[i]) * 16777619u; p->hash = h; }
+/* Dec 4 (ninth match: "their body should be locked to turning like Tex"): the game turns a body after the aim at the pace of its motion (+0x5FC), measured up to ~48
+   degrees behind in a turn, more at the start of one. Every player's character with a mouse now has its body at the aim, as offline (body_target): part of the
+   step, only from the record and the character, so the same on every PC. (atan2_ext is our own polynomial.) */
+static u32 g_nb_at[9];   /* the step a player's character was last handled in */
+int net_body(u8 *c) { NetP *p = net_of(c); if (!p || !(p->flags & 1) || (c[0x70] & 1)) return 0; u32 d = g_step() - g_nb_at[p - g_np]; if (d >= 2) return 0; static u8 *last; static u32 nl; if (c != last && nl < 40) { last = c; nl++; out("  [body] held to the aim: character "); hex((u32)c); out(g_crlf); } return 1; }
 void net_apply(u8 *pl, u8 *c) {   /* in CharacterType_HandlePlayerInput: only the record, the character and the fixed step length are used */
     if ((u32)pl < 0x10000) return; u32 n = *(u32 *)(pl + 0x18); if (n < 1 || n > 8) return; NetP *p = &g_np[n];
-    for (int k = 1; k < 9; k++) if (g_np[k].c == c) g_np[k].c = 0; p->c = c;
+    for (int k = 1; k < 9; k++) if (g_np[k].c == c) g_np[k].c = 0; p->c = c; g_nb_at[n] = g_step();
     if (p->step != g_step() || !(p->flags & 1)) return;
     float dt = *(float *)0x469B4C; if (!(dt > 0.001f)) return;
     {   /* the lock target (+0x638) and the walk to a target (+0x604: 1 going, 2 and 3 there, 4 acting; gives up after 5 s) ignore all turning. A character the AI had can still be
@@ -398,7 +403,8 @@ static Trail *trail_of(u8 *e) { for (int k = 0; k < 32; k++) if (g_trail[k].e ==
    of the step and the button is in the player's record, so it is the same on every PC. Shotguns, the lock-on special and players without a mouse: the game's own */
 static void shot_tight(const float *T, const float *P, float *v, float R) {
     float q[3], l = 0, m = 0, g = 0; for (int k = 0; k < 3; k++) { q[k] = T[k] - P[k]; l += q[k] * q[k]; } l = sqrt_(l); if (!(l > 1.0f)) return;
-    for (int k = 0; k < 3; k++) { q[k] /= l; g += q[k] * v[k]; } if (!(g > 0.9f)) return; float e[3]; for (int k = 0; k < 3; k++) { e[k] = v[k] - q[k]; m += e[k] * e[k]; }
+    for (int k = 0; k < 3; k++) { q[k] /= l; g += q[k] * v[k]; } if (!(g > 0.2f)) return; float e[3];   /* (0.9 until v0.115: from a relaxed pose the first shots left where the gun still pointed) */
+    for (int k = 0; k < 3; k++) { e[k] = v[k] - q[k]; m += e[k] * e[k]; }
     m = sqrt_(m); g = R / (m + R); l = 0; for (int k = 0; k < 3; k++) { v[k] = q[k] + e[k] * g; l += v[k] * v[k]; } l = sqrt_(l); for (int k = 0; k < 3; k++) v[k] /= l;
  }
 void shot_fix(u8 *w) {

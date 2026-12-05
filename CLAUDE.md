@@ -450,4 +450,8 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   v0.115 (built, not yet played with two players): `menu_mine` in input.c; menu_top / menu_is_open / pad[57] skip the others (log "[pause] menu ... belongs
   to a player on another PC"); bfgl.c menu_glyph ignores text off the screen; Esc in the player's own online pause menu is B (was START: pad[55] keeps running).
   QUIT (0x85090) handles one player at a time; not tested.
+- Ninth match (Dec 4, v0.115, two PCs): still the same world at step 37,000+ (10 minutes). User: "every other character besides Tex: the body isn't rotating at the
+  same pace as the aim, shots take a second to go where aiming". Measured live (lag.py in the session): body up to ~48 degrees behind the aim (+0x5FC 0-12.6 rad/s by motion);
+  an idle gun points anywhere until the shooting pose is reached. v0.116 (built, not yet played): `net_body` (netsync.h) lets `body_target` hold every player's
+  character to its aim online too, as part of the step; `shot_tight` takes a shot up to ~78 degrees off the aim point (was ~26). Changes the steps: all players need it.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.

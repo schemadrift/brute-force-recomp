@@ -2485,7 +2485,7 @@ __attribute__((naked)) static void bone_stub(void) { __asm__ volatile(
    bodylag.txt = the game's own turning. */
 void body_target(u8 *c) {
     static u32 off = 2, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; off = fattr_cached("bodylag.txt") != 0xFFFFFFFF; }
-    if (g_online || off || c != (u8 *)g_player_char || !g_mouse_on || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
+    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on) return; if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
     float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
     *(float *)(c + 0x4A0) = h; *(float *)(c + 0x5FC) = 1000.0f; }
 __attribute__((naked)) static void body_stub(void) { __asm__ volatile(
