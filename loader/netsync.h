@@ -23,6 +23,28 @@ static u32 g_nettest;   /* nettest.txt: the online way of playing (mouse through
 int rep_view(void);
 static u32 g_nettest_(void) { return g_nettest && !g_replay; }
 static u32 g_fill_st; static u16 tr_hash(u32 step); static void tr_peer(u32 n, u32 step, u16 theirs);
+/* the mouse at once: every record of ours has a number (flags, bits 8-15); what the mouse did up to it is kept here, so that the picture can be turned by
+   all that is sent but not yet played (draw_turn) */
+static float g_mp_yaw, g_mp_y[256], g_mp_p[256]; static u32 g_mp_seq, g_mp_cur, g_mp_on;
+static float g_cv_y, g_cv_p, g_cv_gy, g_cv_gp; /* the aim's correction, sent so far and wanted (pic_begin) */
+static float net_k(void) { float k = (float)g_sens[scoped() ? 2 : g_aiming ? 1 : 0] * 0.00006f; extern u32 g_sprint_pct; if (g_sprinting && g_sprint_pct) k *= (float)g_sprint_pct * 0.01f; return k; }
+/* ---- difficulty (the cause of the sixth match's difference) ---- Easy -4, Normal 0, Hard 4, read from this PC's own campaign with 0x7C720. Characters take
+   1 + or - 0.1 x that damage (0x125600), triggers and the AI's aim use it too. The host was on Easy, the other PC on Normal: 1.4 times the damage to an enemy.
+   The session is meant to bring it (0x1EEF81), but it arrived different. Now the host's records carry it (flags, bits 5-7) and the game gets that on every PC. */
+s32 g_diff; static s32 g_diff_own; static u32 g_diff_set, g_diff_host;
+static u8 *diff_game(void) { u8 *a = *(u8 **)0x469B58; return (u32)a > 0x10000 ? *(u8 **)(a + 8) : 0; }
+u32 diff_on(void) { if (g_nettest_()) return g_diff_set; u8 *net = *(u8 **)0x46995C; return g_diff_set && (u32)net > 0x10000 && *(u32 *)(net + 0x1C) >= 3; }
+__attribute__((naked)) static void diff_stub(void) { __asm__ volatile("pushl %ecx\n\t call _diff_on\n\t popl %ecx\n\t testl %eax, %eax\n\t je 1f\n\t movl _g_diff, %eax\n\t ret\n\t 1: movl (%ecx), %eax\n\t pushl %esi\n\t xorl %esi, %esi\n\t pushl $0x7C725\n\t ret"); }
+static s32 diff_local(void) { u8 *g = diff_game(); u32 k = g_diff_set; g_diff_set = 0; s32 v = g ? ((s32 (__thiscall *)(void *))0x7C720)(g) : 0; g_diff_set = k; return v; }
+static void diff_log(const char *t) { out("  [sync] difficulty "); out(g_diff < 0 ? "easy" : g_diff ? "hard" : "normal"); out(t); out(g_crlf); }
+static u32 __thiscall diff_session(u8 *game, s32 v) {   /* a campaign match starts, on every PC: what the session says; the host keeps its own in its campaign */
+    g_diff_own = diff_local(); u8 *net = *(u8 **)0x46995C; g_diff_host = (u32)net > 0x10000 && *(u32 *)(net + 0x18) ? ((u32 (__thiscall *)(void *))0x2E5880)(*(void **)(net + 0x18)) & 255 : 0;
+    g_diff = v; g_diff_set = 1; diff_log(g_diff_host ? " in the session (this PC is the host)" : " in the session"); out("  [sync] this PC's own: "); out(g_diff_own < 0 ? "easy" : g_diff_own ? "hard" : "normal"); out(g_crlf);
+    return ((u32 (__thiscall *)(void *, s32))0x7C750)(game, g_diff_host ? g_diff_own : v) & 255; }
+static u32 diff_code(void) { if (g_nettest_()) { g_diff_own = diff_local(); g_diff_host = 1; } else if (!g_diff_host) return 0; return g_diff_own == -4 ? 1 << 5 : g_diff_own == 0 ? 2 << 5 : g_diff_own == 4 ? 3 << 5 : 0; }
+static void diff_rec(u32 f) { u32 k = f >> 5 & 7; if (k < 1 || k > 3) return; s32 v = (s32)k * 4 - 8; if (v == g_diff && g_diff_set) return; g_diff = v; g_diff_set = 1; diff_log(", from the host's inputs"); }
+static void diff_patch(void) { u8 *p = (u8 *)0x1EEF81; if (*(u32 *)0x7C720 == 0x3356018B && *(u8 *)0x7C724 == 0xF6 && *(u32 *)p == 0x023092FF && !*(u16 *)(p + 4)) {
+        *(u8 *)0x7C720 = 0xE9; *(s32 *)0x7C721 = (s32)((u32)diff_stub - 0x7C725); p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)diff_session - (u32)(p + 5)); p[5] = 0x90; out("Online: the host's difficulty for all PCs"); } else out("Online difficulty: bytes differ"); out(g_crlf); }
 static float g_net_pend; static s32 g_net_lx, g_net_ly; static int g_net_init; static u8 *g_net_pc;
 void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just before it is queued and sent (once per step) */
     for (int i = 0xA; i < 0x14; i++) rec[i] = 0;
@@ -30,21 +52,23 @@ void net_fill(u32 pad, u8 *rec) {   /* this PC's record for step + 3, just befor
     if (pad) return;
     int view_mouse(s32 *, s32 *), view_key(int); s32 mx, my; u32 on = view_mouse(&mx, &my) != 0, f = 0; mx += g_fake_dx; my += g_fake_dy;
     if (!on) g_net_init = 0; if (on && !g_net_init) { g_net_init = 1; g_net_lx = mx; g_net_ly = my; g_net_pend = 0; }
-    u8 *c = (u8 *)g_player_char; if (!c || !readable(c, 0x800)) c = 0; if (c != g_net_pc) { g_net_pc = c; g_net_pend = 0; if (c) g_view_pitch = *(float *)(c + 0x5F4); }
+    u8 *c = (u8 *)g_player_char; if (!c || !readable(c, 0x800)) c = 0; if (c != g_net_pc) { g_net_pc = c; g_net_pend = 0; g_cv_y = g_cv_p = g_cv_gy = g_cv_gp = 0; if (c) g_view_pitch = *(float *)(c + 0x5F4); }
     extern float g_pose_t; g_pose_t = 0;
     if (on) { s32 dx = mx - g_net_lx, dy = my - g_net_ly; g_net_lx = mx; g_net_ly = my; f |= 1; g_aiming = view_key(0x02);
-        float k = (float)g_sens[scoped() ? 2 : g_aiming ? 1 : 0] * 0.00006f; { extern u32 g_sprint_pct; if (g_sprinting && g_sprint_pct) k *= (float)g_sprint_pct * 0.01f; }
-        if (c && lock_mode()) { f |= 8; g_view_pitch = *(float *)(c + 0x5F4); g_net_pend = 0; }
+        float k = net_k();
+        if (c && lock_mode()) { f |= 8; g_view_pitch = *(float *)(c + 0x5F4); g_net_pend = 0; g_cv_y = g_cv_p = g_cv_gy = g_cv_gp = 0; }
         else { g_net_pend += (float)(dx * g_yaw_sign) * k; if (g_net_pend > 3.0f) g_net_pend = 3.0f; if (g_net_pend < -3.0f) g_net_pend = -3.0f;
             g_view_pitch += (float)(-dy * g_pitch_sign) * k; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f; }
-        float st = g_net_pend; if (st > 1.5f) st = 1.5f; if (st < -1.5f) st = -1.5f; s32 y = (s32)(st * 20000.0f); g_net_pend -= (float)y / 20000.0f;   /* the rest waits for the next step */
-        *(s16 *)(rec + 0xA) = (s16)y; *(s16 *)(rec + 0xC) = (s16)(s32)(g_view_pitch * 20000.0f);
-        if (g_aiming) f |= 4; if (x_held()) f |= 0x10; }
-    if (g_sprinting) f |= 2;
+        float st = g_net_pend; if (st > 1.5f) st = 1.5f; if (st < -1.5f) st = -1.5f; float cd = g_cv_gy - g_cv_y, ce = g_cv_gp - g_cv_p; if (cd > 0.03f) cd = 0.03f; if (cd < -0.03f) cd = -0.03f; if (ce > 0.03f) ce = 0.03f; if (ce < -0.03f) ce = -0.03f; if (f & 8) cd = ce = 0; g_cv_y += cd; g_cv_p += ce;
+        s32 y = (s32)((st + cd) * 20000.0f); g_net_pend -= (float)y / 20000.0f - cd;   /* the rest waits for the next step */
+        *(s16 *)(rec + 0xA) = (s16)y; { float sp = g_view_pitch + g_cv_p; if (sp > 1.047f) sp = 1.047f; if (sp < -1.047f) sp = -1.047f; *(s16 *)(rec + 0xC) = (s16)(s32)(sp * 20000.0f); }
+        g_mp_yaw += (float)y / 20000.0f; if (g_aiming) f |= 4; if (x_held()) f |= 0x10; }
+    if (g_sprinting) f |= 2; g_mp_on = on && c && !(f & 8); g_mp_seq = (g_mp_seq + 1) & 255; g_mp_y[g_mp_seq] = g_mp_yaw; g_mp_p[g_mp_seq] = g_view_pitch; f |= g_mp_seq << 8 | diff_code();
     *(u16 *)(rec + 0xE) = (u16)f; *(u16 *)(rec + 0x12) = NET_MARK; }
 void net_rec(u8 *dev, u8 *rec) {   /* every PC, every player: the record of the step that is about to run */
     u32 n = *(u32 *)(dev + 0xC0); if (n < 1 || n > 8) return; NetP *p = &g_np[n]; int ok = *(u16 *)(rec + 0x12) == NET_MARK;
-    p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0;
+    p->step = g_step(); p->flags = ok ? *(u16 *)(rec + 0xE) : 0; p->yaw = ok ? *(s16 *)(rec + 0xA) : 0; p->pitch = ok ? *(s16 *)(rec + 0xC) : 0; if (ok && p->c && p->c == (u8 *)g_player_char) g_mp_cur = p->flags >> 8 & 255;
+    if (ok) diff_rec(p->flags);
     if (ok && p->step > 16) tr_peer(n, p->step - 16, *(u16 *)(rec + 0x10));
     u32 h = 2166136261u; for (int i = 0; i < 36; i++) h = (h ^ rec[i]) * 16777619u; p->hash = h; }
 void net_apply(u8 *pl, u8 *c) {   /* in CharacterType_HandlePlayerInput: only the record, the character and the fixed step length are used */
@@ -135,7 +159,7 @@ static u8 *sync_char(u32 n) { u8 *w = *(u8 **)0x469AB4; if (!*(u32 *)0x469AAC ||
 static void tr_start(void);
 static void sync_state(u8 *net, u32 st) {
     if (st != g_sync_state) { out("  [sync] network state "); dec(g_sync_state); out(" -> "); dec(st); out(" at step "); dec(g_step()); out("\r\n");
-        if (g_sync_state == 5) sync_dump(); g_sync_state = st; if (st != 5) { for (int n = 0; n < 9; n++) { g_np[n].c = 0; g_np[n].flags = 0; g_np[n].step = 0; } g_net_init = 0; g_net_pc = 0; rn_stop(); } else { delay_start(net); tr_start(); } } }
+        if (g_sync_state == 5) sync_dump(); g_sync_state = st; if (st != 5) { for (int n = 0; n < 9; n++) { g_np[n].c = 0; g_np[n].flags = 0; g_np[n].step = 0; } g_net_init = 0; g_net_pc = 0; g_diff_set = g_diff_host = 0; rn_stop(); } else { if (!g_diff_set) { g_diff = 0; g_diff_set = 1; } delay_start(net); tr_start(); } } }
 /* ---- the whole world, compared at every step (after the fifth match) ----
    The game's own check looks at the players only, every 2 s: the enemies can do something else for a long time before a player is hurt by it. Now every
    input record also carries 16 bits about the world 16 steps before it: 4 from the random numbers the AI drew in the step before, 6 from the position, facing
@@ -250,7 +274,8 @@ void sync_poll(void) {   /* every frame: the end of a match is seen here (no mor
     if (g_replay) { static u32 ls, same; same = g_step() == ls ? same + 1 : 0; ls = g_step(); if (same > 30) rn_stop();   /* paused: off before a restart loads the level again, as between two matches */
         *(u32 *)0x469914 = 0x55667788; *(u8 *)0x469918 = 1; *(u8 *)0x40DE58 = 0; }   /* the level's seed; fixed steps as online */
     u8 *net = *(u8 **)0x46995C; if (g_sync_state != 5 || (u32)net < 0x10000 || !readable(net, 0x20)) return; u32 st = *(u32 *)(net + 0x1C); if (st != 5) sync_state(net, st); }
-void step_begin(u8 *net) {   /* the start of every game step */
+static void stack_fill(void);
+void step_begin(u8 *net) { stack_fill();   /* the start of every game step */
     u32 st = *(u32 *)(net + 0x1C); sync_state(net, st);
     g_online = st != 0 || g_nettest; if (g_online) { extern float g_pose_t; g_pose_t = 0; g_forced = 0; }
     if (st != 5 && !g_replay && !(g_nettest && g_player_char)) return;
@@ -298,7 +323,69 @@ static void cpu_log(void) {   /* the CPU, and a fingerprint of its sine / cosine
     out(", trigonometry "); hex(h); h = 2166136261u; v = -0.99f;   /* fptan, f2xm1, fyl2x, fprem: also used by the game (pow, exp, log, tan) */
     for (u32 i = 0; i < 9900; i++, v += 0.0002f) { float t, e, l, m, one, w = v * v + 0.001f; __asm__("fptan" : "=t"(one), "=u"(t) : "0"(v)); __asm__("f2xm1" : "=t"(e) : "0"(v)); __asm__("fyl2x" : "=t"(l) : "0"(w), "u"(1.0f) : "st(1)"); __asm__("fprem" : "=t"(m) : "0"(v * 1000.0f), "u"(0.7f));
         volatile float f[4] = {t, e, l, m}; for (int k = 0; k < 4; k++) h = (h ^ *(volatile u32 *)&f[k]) * 16777619u; } out(" powers "); hex(h); out("\r\n"); }
+/* ---- the picture ---- (0x69340 draws it, after the steps; called at 0x69321) The camera can be changed here for the picture only and is put back after it:
+   what the steps use stays the same on every PC. Replay variant 8: the picture looks backwards. */
+static u8 *draw_cam(void) { u8 *c = (u8 *)g_player_char; if ((u32)c < 0x80000000u || !readable(c, 0x800)) return 0; u8 *cm = *(u8 **)(c + 0x5E4); if ((u32)cm < 0x80000000u || ((u32)cm & 3) || !readable(cm, 0x270) || *(u32 *)cm != 0x3A2640) return 0; return cm; }
+static float g_dr_save[12], *g_dr_node;
+/* Online the steps use the game's own camera (what it sees is part of the match). The picture uses ours, the one over the shoulder, as in single player:
+   cam_build, run before the picture is drawn; everything it changes is put back after it. The inputs are played 8-10 steps after they are made; the picture does
+   not wait for that: the aim and the player's own character are turned by all mouse movement that is not played yet. The two cameras stand at different places,
+   so the aim that is sent is turned a little (g_cv_*) to let the game's shot go to the point under our crosshair. nolead.txt = the game's camera. */
+u32 g_pic_on, g_pic_t; static u8 *g_pic_c; static float g_pic_A[9], g_pic_vp, g_pic_W[12], *g_pic_blk;
+typedef struct { float *p; int held; u32 was[12], now[12]; } PicT; static PicT g_pic_b[94];
+static void pic_rot(const float *m, float *o, float a, const float *S, int part) {   /* bones: rows of 4 with the place in the 4th; parts: 3x3, then the place */
+    float cs = cos_(a), sn = sin_(a); int w = part ? 3 : 4; const float *t[3]; float T[3]; for (int r = 0; r < 3; r++) t[r] = part ? &m[9 + r] : &m[r * 4 + 3];
+    for (int k = 0; k < 3; k++) T[k] = *t[k] - S[k]; float N[3] = {cs * T[0] - sn * T[2] + S[0], T[1] + S[1], sn * T[0] + cs * T[2] + S[2]};
+    for (int k = 0; k < 3; k++) { float x = m[k], y = m[w + k], z = m[2 * w + k]; o[k] = cs * x - sn * z; o[w + k] = y; o[2 * w + k] = sn * x + cs * z; }
+    for (int r = 0; r < 3; r++) o[part ? 9 + r : r * 4 + 3] = N[r]; }
+static int pic_same(const u32 *a, const u32 *b) { for (int k = 0; k < 12; k++) if (a[k] != b[k]) return 0; return 1; }
+void pic_body(u8 *bones) {   /* the player's own body and guns face the aim, in the picture only */
+    u8 *c = (u8 *)g_player_char; extern u8 *g_pbones, *g_pweapons[4]; if (!c || c != g_pic_c || !g_pic_on || (c[0x70] & 1) || *(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
+    u32 lh = *(u32 *)(c + 0x3F8); if (!bones || !readable(bones, 8 + 90 * 72) || *(u32 *)(bones + 4) != lh - 56 * 0x80) return;
+    float *A = (float *)(c + 0x5BC), *W = char_xf(c), d = atan2_ext(A[6], A[0]) - atan2_ext(W[6], W[0]); while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f;
+    static float S[3]; float *h = (float *)(bones + 8 + 72); if (!g_pic_b[1].held || !pic_same((u32 *)h, g_pic_b[1].now)) { S[0] = h[3]; S[1] = h[7]; S[2] = h[11]; }   /* about the hips */
+    for (int i = 0; i < 94; i++) { PicT *t = &g_pic_b[i]; float *p; if (i < 90) p = (float *)(bones + 8 + i * 72); else { u8 *w = g_pweapons[i - 90]; if (!w || !readable(w + 0x6C, 4)) continue; u8 *q = *(u8 **)(w + 0x6C); if ((u32)q < 0x10000 || !readable(q + 0x14, 0x30)) continue; p = (float *)(q + 0x14); }
+        if (t->held && t->p == p && pic_same((u32 *)p, t->now)) continue;
+        t->p = p; t->held = 1; for (int k = 0; k < 12; k++) t->was[k] = ((u32 *)p)[k]; pic_rot((float *)t->was, (float *)t->now, d, S, i >= 90); for (int k = 0; k < 12; k++) ((u32 *)p)[k] = t->now[k]; } }
+static void pic_begin(u8 *cm, float *n) {
+    extern u32 g_mouse_on, g_eye_swap; extern float g_eye_follow[3], g_eye_follow_prev[3]; extern u8 *g_pbones; void cam_build(u8 *); u8 *cam_block(u8 *); int blk_has_rot(u8 *);
+    u8 *c = (u8 *)g_player_char; if (!g_mouse_on || !net_of(c) || *(u8 **)(cm + 0x148) != c || fattr_cached("nolead.txt") != 0xFFFFFFFF) return;
+    u8 *blk = cam_block(cm); if (!blk_has_rot(blk)) return;
+    int view_mouse(s32 *, s32 *); s32 mx, my; float k = net_k(), dy = 0, dp = 0, ty = 0, *x = char_xf(c), ge[3];
+    if (g_mp_on && g_net_init && view_mouse(&mx, &my)) { dy = (float)((mx + g_fake_dx - g_net_lx) * g_yaw_sign) * k; dp = (float)(-(my + g_fake_dy - g_net_ly) * g_pitch_sign) * k; }   /* not in a record yet */
+    if (g_mp_on && !(c[0x70] & 1) && !*(u32 *)(c + 0x604) && !*(u32 *)(c + 0x638)) { ty = g_mp_yaw - g_cv_y + g_net_pend + dy - g_mp_y[g_mp_cur]; if (!(ty < 6.3f && ty > -6.3f)) ty = 0; }
+    for (int i = 0; i < 3; i++) ge[i] = -(n[i] * n[9] + n[3 + i] * n[10] + n[6 + i] * n[11]);   /* the game's eye */
+    g_dr_node = n; for (int i = 0; i < 12; i++) g_dr_save[i] = n[i];
+    g_pic_blk = (float *)(blk + 0x214); for (int i = 0; i < 12; i++) g_pic_W[i] = g_pic_blk[i];
+    float *A = (float *)(c + 0x5BC), cs = cos_(ty), sn = sin_(ty); for (int i = 0; i < 9; i++) g_pic_A[i] = A[i];
+    for (int i = 0; i < 3; i++) { A[i] = g_pic_A[i] * cs + g_pic_A[6 + i] * sn; A[6 + i] = g_pic_A[6 + i] * cs - g_pic_A[i] * sn; }
+    g_pic_vp = g_view_pitch; g_view_pitch += dp; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f;
+    g_pic_c = c; g_pic_on = 1; g_pic_t = GetTickCount() | 1; cam_build(cm);
+    for (int i = 0; i < 3; i++) { g_eye_follow_prev[i] = g_eye_follow[i]; g_eye_follow[i] = ge[i]; } g_eye_swap = 1;
+    {   /* where the aim must point, so that the game's shot (from its own camera) meets the point under our crosshair */
+        float T[3], D = 0, E[3] = {x[9] + (ge[0] - x[9]) * cs + (ge[2] - x[11]) * sn, ge[1], x[11] + (ge[2] - x[11]) * cs - (ge[0] - x[9]) * sn}; int ok = reticle_world(T);
+        if (ok) { for (int i = 0; i < 3; i++) D -= (T[i] - g_eye_ours[i]) * g_cb[i]; if (D > 60.0f) ok = 0; else if (D < 5.5f) ok = 2; }
+        if (!ok) for (int i = 0; i < 3; i++) T[i] = g_eye_ours[i] - g_cb[i] * 60.0f;
+        if (ok != 2) { float a[3], b[3]; for (int i = 0; i < 3; i++) { a[i] = T[i] - E[i]; b[i] = T[i] - g_eye_ours[i]; } float ha = sqrt_(a[0] * a[0] + a[2] * a[2]), hb = sqrt_(b[0] * b[0] + b[2] * b[2]);
+            if (ha > 1.0f && hb > 1.0f) { float gy = atan2_ext(a[0], a[2]) - atan2_ext(b[0], b[2]), gp = atan2_ext(a[1], ha) - atan2_ext(b[1], hb); while (gy > 3.14159f) gy -= 6.28318f; while (gy < -3.14159f) gy += 6.28318f;
+                if (gy > 0.15f) gy = 0.15f; if (gy < -0.15f) gy = -0.15f; if (gp > 0.15f) gp = 0.15f; if (gp < -0.15f) gp = -0.15f; if (gy == gy && gp == gp) { g_cv_gy = gy; g_cv_gp = gp; } } } }
+    pic_body(g_pbones); }
+static void pic_end(void) {
+    if (!g_pic_on) return; g_pic_on = 0; float *A = (float *)(g_pic_c + 0x5BC); for (int i = 0; i < 9; i++) A[i] = g_pic_A[i]; g_view_pitch = g_pic_vp; for (int i = 0; i < 12; i++) g_pic_blk[i] = g_pic_W[i];
+    for (int i = 0; i < 94; i++) { PicT *t = &g_pic_b[i]; if (t->held && pic_same((u32 *)t->p, t->now)) for (int k = 0; k < 12; k++) ((u32 *)t->p)[k] = t->was[k]; t->held = 0; } }
+static u32 g_shift;   /* replay: the second character of netreplay.txt, '1'-'9': the game's memory blocks lie elsewhere, as on another PC */
+static u32 g_fill, g_fills; static u8 *(__cdecl *g_malloc0)(u32);   /* '7' / '8' / '9' there: new memory and the unused stack are filled with 0 / 0.5 / 0xFF at every step: the fight must not change */
+static u8 *__cdecl malloc_fill(u32 n) { u8 *q = g_malloc0(n); if (q) { u32 v = g_fill == 1 ? 0 : g_fill == 2 ? 0x3F000000u : 0xFFFFFFFFu; for (u32 i = 0; i + 4 <= n; i += 4) *(u32 *)(q + i) = v; g_fills++; } return q; }
+static void stack_fill(void) { if (!g_fill) return; u32 v = g_fill == 1 ? 0 : g_fill == 2 ? 0x3F000000u : 0xFFFFFFFFu, sp; __asm__ volatile("movl %%esp, %0" : "=r"(sp)); for (u32 i = 0x40; i < 8192; i++) *(volatile u32 *)(sp - i * 4) = v; }
+static void heap_shift(void) { if (g_shift >= 7) { g_fill = g_shift - 6; g_shift = 0; g_malloc0 = *(u8 *(__cdecl **)(u32))0x3BC650; *(u32 *)0x3BC650 = (u32)malloc_fill; out("  [fill] on"); out(g_crlf); } static int done; if (done || !g_shift) return; done = 1; u32 x = 12345 + g_shift * 7919u, t = 0; for (u32 i = 0; i < 3000 * g_shift; i++) { x = x * 1103515245u + 12345; u32 z = 8 + (x >> 16) % 700; u8 *q = ((u8 *(__cdecl *)(u32))0x2EA01D)(z); if (q) *q = 1; t += z; } out("  [shift] bytes "); dec(t); out(g_crlf); }
+void draw_before(void) { heap_shift(); g_dr_node = 0; if (!g_online) return; u8 *cm = draw_cam(); if (!cm) return;
+    float *n = ((float *(__thiscall *)(void *))(*(u32 **)(cm + 0x48))[0x14 / 4])(cm + 0x48); if ((u32)n < 0x10000 || !readable(n, 48)) return;
+    if (!(g_replay && (g_rep_var & 8))) { pic_begin(cm, n); return; }
+    if (g_rep_var & 8) { g_dr_node = n; for (int k = 0; k < 12; k++) g_dr_save[k] = n[k]; for (int k = 0; k < 3; k++) { n[k] = -n[k]; n[6 + k] = -n[6 + k]; } n[9] = -n[9]; n[11] = -n[11]; } }
+void draw_after(void) { pic_end(); if (g_dr_node) { for (int k = 0; k < 12; k++) g_dr_node[k] = g_dr_save[k]; g_dr_node = 0; } }
+__attribute__((naked)) static void draw_stub(void) { __asm__ volatile("pushal\n\t call _draw_before\n\t popal\n\t movl $0x69340, %edx\n\t call *%edx\n\t pushal\n\t call _draw_after\n\t popal\n\t ret"); }
 static void net_patch(void) {
+    diff_patch();
     cpu_log(); { void swap_header(int); swap_header(1); HANDLE t = CreateThread(0, 0, nf_thread, 0, 0, 0); swap_header(0); if (t) CloseHandle(t); }
     if (fattr_cached("netload.txt") != 0xFFFFFFFF) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netload.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 1, &w, 0); CloseHandle(h); } g_noload = 1; g_seen = t[0] >= '0' && t[0] <= '2' ? (u32)(t[0] - '0') : 0; out("Old scene load; sight test "); dec(g_seen); out(g_crlf); } if (*(u32 *)0x126C60 == 0x5318EC83 && *(u8 *)0x126C64 == 0x56) { *(u8 *)0x126C60 = 0xE9; *(s32 *)0x126C61 = (s32)((u32)seen_stub - 0x126C65); out("Online: same scene load and sight for all PCs"); out(g_crlf); }
     if (fattr_cached("norsqrt.txt") == 0xFFFFFFFF) { out("Exact square roots: "); dec(rs_patch()); out(" of "); dec(sizeof g_rs / sizeof g_rs[0]); out("\r\n"); }
@@ -312,5 +399,5 @@ static void net_patch(void) {
     /* 60 steps a second: the two places that set the number (25 on PAL consoles, else 30), at most 4 steps (was 2) for one picture, the host's check 20 (10) steps ahead */
     if (*(u32 *)0x68442 == 25 && *(u32 *)0x6844E == 30 && *(u16 *)0x68E79 == 0x026A && *(u32 *)0x1EE01E == 0x6A0AC083) {
         *(u32 *)0x68442 = *(u32 *)0x6844E = 60; *(u32 *)0x3FFC10 = 60; *(u8 *)0x68E7A = 4; *(u8 *)0x1EE020 = 20; n++; }
-    out("; input delay and 60 steps: "); dec(n); out(" of 4\r\n");
-    g_replay = fattr_cached("netreplay.txt") != 0xFFFFFFFF; if (g_replay) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netreplay.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 1, &w, 0); CloseHandle(h); } if (w && t[0] >= '0' && t[0] <= '7') g_rep_var = (u32)(t[0] - '0'); out("Replay variant "); dec(g_rep_var); out(" "); g_nettest = 1; hook_call(0x1F0C3F, 0x1F2CF0, off_stub); out("Replay test (netreplay.txt)\r\n"); } }
+    if (!hook_call(0x69321, 0x69340, draw_stub)) out(" (picture hook: bytes differ)"); out("; input delay and 60 steps: "); dec(n); out(" of 4\r\n");
+    g_replay = fattr_cached("netreplay.txt") != 0xFFFFFFFF; if (g_replay) { char t[4] = {0}; DWORD w = 0; HANDLE h = CreateFileA("netreplay.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (h != (HANDLE)-1) { ReadFile(h, t, 2, &w, 0); CloseHandle(h); } if (w > 1 && t[1] > '0' && t[1] <= '9') g_shift = (u32)(t[1] - '0'); if (w && t[0] >= '0' && t[0] <= '9') g_rep_var = (u32)(t[0] - '0'); if (w && t[0] >= 'A' && t[0] <= 'F') g_rep_var = (u32)(t[0] - 'A' + 10); out("Replay variant "); dec(g_rep_var); out(" "); g_nettest = 1; hook_call(0x1F0C3F, 0x1F2CF0, off_stub); out("Replay test (netreplay.txt)\r\n"); } }

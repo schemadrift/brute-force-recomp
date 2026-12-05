@@ -981,7 +981,7 @@ static int GetFileAttributesA_cached_camoffset(void) { static int v = 2; if (v =
 static int readable(const void *p, u32 n); static void fo(float v);
 static float g_cam_state[3] = {3.6f, 1.0f, 0.5f};   /* distance, height, shoulder (eased) */
 float g_cr[3], g_cu[3], g_cb[3]; u32 g_ourcam = 1; float g_view_pitch, g_sprint_t, g_pose_t;   /* our camera axes (right, up, back), set in cam_build */
-static void cam_build(u8 *cam) {
+void cam_build(u8 *cam) {
     u8 *c = (u8 *)g_player_char; if (!c || *(u8 **)(cam + 0x148) != c) return;
     static u32 camtest = 2; if (camtest == 2) camtest = fattr_cached("camtest.txt") != 0xFFFFFFFF;
     if (!g_mouse_on && !camtest) return;
@@ -1040,7 +1040,7 @@ static void cam_build(u8 *cam) {
                    Flint; turning her directly was choppy), eased in from the previous view. nolockcam.txt = off */
                 extern float atan2_ext(float, float); extern float g_lockcam_yaw, g_lockcam_pitch; extern int g_lockcam_on; static float lsy, lsp; static int lon; static s64 llt, lqf;
                 s64 lnw; if (!lqf) QueryPerformanceFrequency(&lqf); QueryPerformanceCounter(&lnw); float ldt = llt ? (float)(lnw - llt) / (float)lqf : 0.0f; llt = lnw; if (ldt > 0.1f) ldt = 0.1f;
-                u8 *lock_target(void); u8 *tq = lock_target();
+                u8 *lock_target(void); u8 *tq = g_online ? 0 : lock_target();   /* online the game turns the character */
                 if (tq && char_is(tq) && !scoped() && fattr_cached("nolockcam.txt") == 0xFFFFFFFF) { float *x = char_xf(tq);
                     /* both positions smoothed (~0.12 s): the walk animations' bob made the camera shake when either moved */
                     static float tf[3], pf[3]; static u8 *tfq; float kf = ldt * 8.0f; if (kf > 1.0f) kf = 1.0f; if (tfq != tq || !lon) { tfq = tq; for (int q = 0; q < 3; q++) { tf[q] = x[9 + q]; pf[q] = pos[q]; } }
@@ -1246,7 +1246,7 @@ void cam_after(u8 *cam) {
     if (g_online) {   /* online: the game's own camera (it picks each player's target, +0x5E4, so it is part of what every PC must agree on), its own aiming */
         if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { u32 *pd = gpu_pad(); if (pd) pd[55] = GetTickCount() | 1; }
         { int rep_view(void); if (rep_view()) { float *node = ((float *(__thiscall *)(void *))(*(u32 **)(cam + 0x48))[0x14 / 4])(cam + 0x48); for (int k = 0; k < 3; k++) { node[k] = -node[k]; node[6 + k] = -node[6 + k]; } } }   /* replay test: backwards */
-        g_eye_swap = 0; g_ourcam = 0; return; }
+        { extern u32 g_pic_t; if (GetTickCount() - g_pic_t > 200) g_eye_swap = 0; } g_ourcam = 0; return; }
     {   static u32 done; if (!done && fattr_cached("cullfind.txt") != 0xFFFFFFFF) { done = 1; u32 *vt = *(u32 **)(cam + 0x48); DWORD op;
             IMP BOOL WINAPI VirtualProtect(void *, u32, DWORD, DWORD *); VirtualProtect(&vt[5], 4, 0x40, &op); g_node_get_orig = vt[5]; vt[5] = (u32)node_get_stub; out("  [nodeget] wrapped vtable "); hex((u32)vt); out("\r\n"); } }
     {   /* follow-camera lag probe (camlag.txt): angle between the game's camera (node, before we rebuild it) and the
@@ -2230,7 +2230,9 @@ static void pose_chain(u8 *bones, int left, float ang, const float *axis) {
     if (!left) pose_list(bones, fore_r, sizeof fore_r, ang, axis, 1); else pose_list(bones, arm_l, sizeof arm_l, ang, axis, 0); }
 float g_body_gap;   /* aim yaw - the body's heading (radians), from the body turn below */
 void pose_apply(u8 *bones) {
-    if (g_online) return;   /* the bones place the muzzle and the hit shapes */
+    if (g_online) {   /* the bones place the muzzle and the hit shapes: only for the picture, put back after it (pic_end) */
+        extern u8 *g_pbones; extern u32 g_pic_on; void pic_body(u8 *); u8 *c = (u8 *)g_player_char; if (!c || !readable(c + 0x3F8, 4) || !readable(bones + 4, 4)) return; u32 lh = *(u32 *)(c + 0x3F8); if (lh <= 0x10000 || *(u32 *)(bones + 4) != lh - 56 * 0x80) return;
+        g_pbones = bones; if (g_pic_on) pic_body(bones); return; }
     {   /* probe: which threads build the player's palette, and which runs the player's input (mouse_apply) */
         extern u32 g_input_tid; static u32 tids[8], cnt[8], tl; u32 me = GetCurrentThreadId(); int k = 0; while (k < 8 && tids[k] && tids[k] != me) k++; if (k < 8) { tids[k] = me; cnt[k]++; }
         u32 nw = GetTickCount(); static u32 nth; if (nth < 3 && nw - tl > 3000) { tl = nw; nth++; out("  [threads] palette builders:"); for (int j = 0; j < 8 && tids[j]; j++) { out(" "); dec(tids[j]); out("x"); dec(cnt[j]); cnt[j] = 0; } out(" input thread "); dec(g_input_tid); out("\r\n"); } }

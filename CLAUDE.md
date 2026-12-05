@@ -409,3 +409,17 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
 - Every input record carries 16 bits about the world 16 steps earlier (`tr_*`: AI draws, characters, cameras). The first difference of each kind is logged on
   both PCs (`[world] FIRST DIFFERENCE`) with all characters, and netdiff1/2/4.bin is written; `tools/netdiff.py A B` compares two PCs' files. The check line says
   "world the same up to step N". Start-up log: program, CPU (trigonometry, powers) and game file fingerprints, which must be equal on both PCs.
+
+### Online play: the sixth match, difficulty and our camera (Dec 4, v0.112; built, not yet played)
+- The match (v0.111) differed first at step 902: the same shot did exactly 1.4 times the damage on the host (43.26 / 30.90). Cause (by the numbers; the other
+  PC's setting was not seen): **difficulty**. 0x7C720 = the campaign's difficulty of this PC (Easy -4, Normal 0, Hard 4; setter 0x7C750); 0x125600 makes
+  characters take 1 +/- 0.1 x that damage, triggers and the AI's aim read it too. The session brings the host's value (0x1EEF81), but the PCs still differed.
+  Now the host's records carry it (flags bits 5-7) and 0x7C720 returns it on every PC (`diff_*` in netsync.h; log "[sync] difficulty").
+- Ruled out with the replay test: where memory lies, unset memory and stack, where the picture looks. Character +0x1C (time since drawn) is only read while
+  drawing. No two guns' damage for that roll is 1.4 apart.
+- The picture uses our shoulder camera online as well: `pic_begin` / `pic_end` around 0x69340 (called at 0x69321) run cam_build, turn the aim and the player's
+  bones and guns by all mouse movement not yet played (records have a number, flags bits 8-15), and put everything back, so the steps never see it.
+  The sent aim is turned a little (`g_cv_*`) so that the game's shot, from its own camera, meets the point under our crosshair. nolead.txt = the game's camera.
+  The game's camera turns at ~6 rad/s at most, so a picture built on it trails fast swipes.
+- netreplay.txt: first character 8 = the picture looks backwards; second character 1-6 = memory elsewhere, 7 / 8 / 9 = new memory and stack filled (0, 0.5, 0xFF).
+- Hardware watch points work from outside with Wow64SetThreadContext plus a recorder in first_chance (a debugger cannot attach, error 193).
