@@ -471,4 +471,6 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   yet, ~0.13 s) took only Tex's skeleton, with the left hand as part 56; Brutus has 28 (54 parts), Flint 51 (90), Hawk 55 (94). v0.119 (built, not yet played): `own_bones` finds
   the bones through the left hand part (+0x3F8), `low_body` has the legs of each skeleton. Picture only, the steps are unchanged. Log: "[body] picture: skeleton with left hand N, parts M".
   Single-player arm poses (sprint) still know only Tex's skeleton.
+  v0.119 stretched the models: it counted the bones as parts lying one after another in memory (found 11 of Tex's 90, 44 of Hawk's 94; only those turned). v0.120 takes the
+  number from the skeleton (90 / 54 / 90 / 94).
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
