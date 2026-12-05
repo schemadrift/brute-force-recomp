@@ -47,6 +47,7 @@ FindFirstFileA@8
 FindNextFileA@8
 FindClose@4
 DeleteFileA@4
+RemoveDirectoryA@4
 CreateDirectoryA@8
 SetEndOfFile@4
 GetFileInformationByHandle@8

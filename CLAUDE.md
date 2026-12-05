@@ -458,4 +458,11 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   guns' aim point (weapon +0x1EC, set from the game's camera at 0x11AA20) is 20-85 degrees behind after a fast swipe: FollowCamera_Update turns at most type +0x2D0 x 2 x dt
   in half angles (0x7083E, limit in 0x73E40) = ~6 rad/s. v0.117 (built, not yet played): `net_camrate` lifts that for every player's character, in the step. Why Tex looked
   fine is not known (his +0x2D0 was not compared). All players need the same version.
+- Same tenth match, "we disconnected" (user, host): m05_b stayed in step to its end (21,760), the next chapter m05_x differed from step 2: 3 living characters on the host, 4 on
+  the friend's PC. Cause: the loader only logged deletions (NtSetInformationFile class 13). A joining PC keeps the host's campaign in z:\syslinkcoop and removes and makes that
+  folder at each session (0x7F4B0); it was still there ("directory exists" in every friend log), so the host's campaign was never loaded and the PC had none (also behind the
+  difficulty mismatch before v0.112). v0.118 (built, not yet played): `delete_now` in kernel2.c really deletes, for that folder only. Check in a friend log: "(deleted)".
+  How the squad goes to the next chapter: 0x207FE0 -> game +0x1F4 (0x7ED30) -> 0x816F0 writes alive / health / weapons / ammo of each member to the campaign; 0x129080 reads them.
+  `squad_patch` (netsync.h, also single-player; user: "respawn dead teammates"): dead members come back at the next chapter with full health and usual weapons. Within a chapter
+  nothing is changed. The host's difficulty is now kept from chapter to chapter (sync_state cleared it at 5 -> 3).
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.

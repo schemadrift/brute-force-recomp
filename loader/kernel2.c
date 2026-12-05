@@ -166,11 +166,17 @@ static s32 NTAPI NtQueryInformationFile(HANDLE h, IOSB *io, void *info, u32 len,
     }
     return ST_OK;
 }
+/* A deletion the game asks for is done only for z:\syslinkcoop, where a joining PC keeps the host's campaign (Dec 4, tenth match): the game removes that
+   folder and makes it again at each session (0x7F4B0); with the old one still there the host's campaign was not loaded, and the next chapter began with
+   another squad than on the host. Everything else stays, as before (the maps unpacked on z: are used again). */
+IMP BOOL WINAPI RemoveDirectoryA(const char *);
+static void delete_now(FH *f) { const char *q = "\\syslinkcoop"; u32 n = slen(f->path), k = 0; for (; k < n && !prefix(f->path + k, n - k, q); k++) ; if (k >= n) return;
+    out((f->dir ? RemoveDirectoryA(f->path) : DeleteFileA(f->path)) ? "  (deleted)" : "  (NOT deleted)"); }
 static s32 NTAPI NtSetInformationFile(HANDLE h, IOSB *io, void *info, u32 len, u32 cls) {
     io->status = 0; io->info = 0;
     if (cls == 14) SetFilePointerEx(h, *(s64 *)info, 0, 0);
     else if (cls == 20 || cls == 19) { s64 p; SetFilePointerEx(h, 0, &p, 1); SetFilePointerEx(h, *(s64 *)info, 0, 0); SetEndOfFile(h); SetFilePointerEx(h, p, 0, 0); }
-    else if (cls == 13) { FH *f = fh_get(h); if (f && *(u8 *)info) { out("  delete on close: "); out(f->path); out("\r\n"); } }
+    else if (cls == 13) { FH *f = fh_get(h); if (f && *(u8 *)info) { out("  delete on close: "); out(f->path); delete_now(f); out("\r\n"); } }
     else { out("  NtSetInformationFile class "); dec(cls); out(" ignored\r\n"); }
     return ST_OK;
 }

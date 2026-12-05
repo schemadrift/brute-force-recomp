@@ -46,6 +46,13 @@ static u32 __thiscall diff_session(u8 *game, s32 v) {   /* a campaign match star
     return ((u32 (__thiscall *)(void *, s32))0x7C750)(game, g_diff_host ? g_diff_own : v) & 255; }
 static u32 diff_code(void) { if (g_nettest_()) { g_diff_own = diff_local(); g_diff_host = 1; } else if (!g_diff_host) return 0; return g_diff_own == -4 ? 1 << 5 : g_diff_own == 0 ? 2 << 5 : g_diff_own == 4 ? 3 << 5 : 0; }
 static void diff_rec(u32 f) { u32 k = f >> 5 & 7; if (k < 1 || k > 3) return; s32 v = (s32)k * 4 - 8; if (v == g_diff && g_diff_set) return; g_diff = v; g_diff_set = 1; diff_log(", from the host's inputs"); }
+/* Dead squad members come back at the next chapter (user, Dec 4). At a chapter's end 0x816F0 writes every member to the campaign (alive, health, weapons, ammo) and
+   the next chapter builds the squad from it (0x129080). "Alive" is now always written, and for a dead one "has data" = 0: full health and the usual weapons. */
+static void squad_patch(void) { static const u8 a0[5] = {0x0F, 0xB6, 0x54, 0x24, 0x13}, a1[5] = {0xBA, 1, 0, 0, 0},
+        b0[24] = {0x85, 0xC0, 0x89, 0x44, 0x24, 0x60, 0x74, 8, 0x8A, 0x44, 0x24, 0x13, 0x84, 0xC0, 0x75, 8, 0xC7, 0x44, 0x24, 0x60, 1, 0, 0, 0},
+        b1[24] = {0x80, 0x7C, 0x24, 0x13, 1, 0x74, 4, 0x31, 0xC0, 0xEB, 5, 0x85, 0xC0, 0x75, 1, 0x40, 0x89, 0x44, 0x24, 0x60, 0x90, 0x90, 0x90, 0x90};
+    u8 *a = (u8 *)0x817B0, *b = (u8 *)0x81938; int ok = 1; for (int i = 0; i < 5; i++) ok &= a[i] == a0[i]; for (int i = 0; i < 24; i++) ok &= b[i] == b0[i];
+    if (ok) { for (int i = 0; i < 5; i++) a[i] = a1[i]; for (int i = 0; i < 24; i++) b[i] = b1[i]; } out(ok ? "Dead squad members come back at the next chapter" : "Squad at the next chapter: bytes differ"); out(g_crlf); }
 static void diff_patch(void) { u8 *p = (u8 *)0x1EEF81; if (*(u32 *)0x7C720 == 0x3356018B && *(u8 *)0x7C724 == 0xF6 && *(u32 *)p == 0x023092FF && !*(u16 *)(p + 4)) {
         *(u8 *)0x7C720 = 0xE9; *(s32 *)0x7C721 = (s32)((u32)diff_stub - 0x7C725); p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)diff_session - (u32)(p + 5)); p[5] = 0x90; out("Online: the host's difficulty for all PCs"); } else out("Online difficulty: bytes differ"); out(g_crlf); }
 static u32 g_fire_t;   /* the player's fire button, last seen held in a step */
@@ -181,7 +188,7 @@ static u8 *sync_char(u32 n) { u8 *w = *(u8 **)0x469AB4; if (!*(u32 *)0x469AAC ||
 static void tr_start(void);
 static void sync_state(u8 *net, u32 st) {
     if (st != g_sync_state) { out("  [sync] network state "); dec(g_sync_state); out(" -> "); dec(st); out(" at step "); dec(g_step()); out("\r\n");
-        if (g_sync_state == 5) sync_dump(); g_sync_state = st; if (st != 5) { for (int n = 0; n < 9; n++) { g_np[n].c = 0; g_np[n].flags = 0; g_np[n].step = 0; } g_net_init = 0; g_net_pc = 0; g_diff_set = g_diff_host = 0; rn_stop(); } else { if (!g_diff_set) { g_diff = 0; g_diff_set = 1; } delay_start(net); tr_start(); } } }
+        if (g_sync_state == 5) sync_dump(); g_sync_state = st; if (st != 5) { for (int n = 0; n < 9; n++) { g_np[n].c = 0; g_np[n].flags = 0; g_np[n].step = 0; } g_net_init = 0; g_net_pc = 0; if (st < 3) g_diff_set = g_diff_host = 0; /* 3: the next chapter of the same session */ rn_stop(); } else { if (!g_diff_set) { g_diff = 0; g_diff_set = 1; } delay_start(net); tr_start(); } } }
 /* ---- the whole world, compared at every step (after the fifth match) ----
    The game's own check looks at the players only, every 2 s: the enemies can do something else for a long time before a player is hurt by it. Now every
    input record also carries 16 bits about the world 16 steps before it: 4 from the random numbers the AI drew in the step before, 6 from the position, facing
@@ -451,7 +458,7 @@ static void pic_begin(u8 *cm, float *n) {
     for (int i = 0; i < 3; i++) { A[i] = g_pic_A[i] * cs + g_pic_A[6 + i] * sn; A[6 + i] = g_pic_A[6 + i] * cs - g_pic_A[i] * sn; }
     g_pic_vp = g_view_pitch; g_view_pitch += dp; if (g_view_pitch > 1.047f) g_view_pitch = 1.047f; if (g_view_pitch < -1.047f) g_view_pitch = -1.047f;
     /* below 1 he goes through the see-through drawing, where he was not to be seen at all (he came and went while aiming, shooting and in the special): whole in the picture */
-    g_pic_fade = *(float *)(c + 0x72C); *(float *)(c + 0x72C) = 1.0f; if (g_pic_fade < 1.0f && !(g_fade_n++ % 600)) { out("  [fade] the game's camera fades the player's character, not in the picture: pictures "); dec(g_fade_n); out(g_crlf); }
+    g_pic_fade = *(float *)(c + 0x72C); *(float *)(c + 0x72C) = 1.0f; if (g_pic_fade < 1.0f && !(++g_fade_n & (g_fade_n - 1))) { out("  [fade] the game's camera fades the player's character, not in the picture: pictures "); dec(g_fade_n); out(g_crlf); }
     g_pic_c = c; g_pic_cm = cm; g_pic_Xok = 0; g_pic_on = 1; g_pic_t = GetTickCount() | 1; cam_build(cm);
     for (int i = 0; i < 3; i++) { g_eye_follow_prev[i] = g_eye_follow[i]; g_eye_follow[i] = ge[i]; } g_eye_swap = 1;
     {   /* where the aim must point, so that the game's shot (from its own camera) meets the point under our crosshair */
@@ -477,7 +484,7 @@ void draw_before(void) { heap_shift(); g_dr_node = 0; if (!g_online) return; u8 
 void draw_after(void) { pic_end(); if (g_dr_node) { for (int k = 0; k < 12; k++) g_dr_node[k] = g_dr_save[k]; g_dr_node = 0; } }
 __attribute__((naked)) static void draw_stub(void) { __asm__ volatile("pushal\n\t call _draw_before\n\t popal\n\t movl $0x69340, %edx\n\t call *%edx\n\t pushal\n\t call _draw_after\n\t popal\n\t ret"); }
 static void net_patch(void) {
-    diff_patch(); if (*(u32 *)0x394CBC == 0x21BCC0) { *(void **)&g_fx_draw = (void *)0x21BCC0; *(u32 *)0x394CBC = (u32)fx_draw; } else { out("Effects hook: bytes differ"); out(g_crlf); }
+    squad_patch(); diff_patch(); if (*(u32 *)0x394CBC == 0x21BCC0) { *(void **)&g_fx_draw = (void *)0x21BCC0; *(u32 *)0x394CBC = (u32)fx_draw; } else { out("Effects hook: bytes differ"); out(g_crlf); }
     if (*(u32 *)0x39DE60 == 0x126C10) { *(void **)&g_vis0 = (void *)0x126C10; *(u32 *)0x39DE60 = (u32)char_vis; } else { out("Visibility hook: bytes differ"); out(g_crlf); }
     { u8 *p = (u8 *)0x7083E; static const u8 e[11] = {0x8B, 0x48, 0x0C, 0xD9, 0x81, 0xD0, 0x02, 0, 0, 0xDC, 0xC0}; int ok = 1; for (int k = 0; k < 11; k++) if (p[k] != e[k]) ok = 0;
       if (ok) { p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)camrate_stub - 0x70843); for (int k = 5; k < 11; k++) p[k] = 0x90; } else { out("Camera turn hook: bytes differ"); out(g_crlf); } }
