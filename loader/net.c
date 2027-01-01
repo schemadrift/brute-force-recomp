@@ -201,8 +201,15 @@ static void num_out(char **q, u32 v) { char d[12]; int z = 0; do d[z++] = (char)
 IMP BOOL WINAPI CreateProcessA(const char *, char *, void *, void *, BOOL, DWORD, void *, const char *, void *, void *);
 IMP DWORD WINAPI GetCurrentProcessId(void);
 static u32 parse_ip(const char **p);
+#include "version.h"
+static void update_prestart(void) {   /* Dec 15: the update check (update.h); noupdate.txt = off; updatetest.txt = as if this were an old version */
+    IMP DWORD WINAPI GetFileAttributesA(const char *); if (GetFileAttributesA("noupdate.txt") != 0xFFFFFFFF) return;
+    static char cmd[96]; char *w = cmd; const char *s = "bflist.exe update "; while (*s) *w++ = *s++; num_out(&w, GetCurrentProcessId()); *w++ = ' ';
+    for (s = GetFileAttributesA("updatetest.txt") != 0xFFFFFFFF ? "0.1" : BF_VER_STR; *s; s++) *w++ = *s; *w = 0;
+    u32 si[17] = {68}, pi[4];
+    if (CreateProcessA("bflist.exe", cmd, 0, 0, 0, 0x08000000 /* CREATE_NO_WINDOW */, 0, 0, si, pi)) { CloseHandle((HANDLE)pi[0]); CloseHandle((HANDLE)pi[1]); out("  [update] version " BF_VER_STR ", checking for a newer one\r\n"); } }
 void net_prestart(void) {
-    net_config();
+    update_prestart(); net_config();
     if (g_on && g_relay) {   /* Milestone 100: bflist.exe relay <host> <path or -> <room> <port> <pid> */
         static char cmd[512]; char *w = cmd; const char *s = "bflist.exe relay "; while (*s) *w++ = *s++;
         for (s = g_list_host; *s; s++) *w++ = *s; *w++ = ' '; if (g_list_path[0]) { for (s = g_list_path; *s; s++) *w++ = *s; } else *w++ = '-'; *w++ = ' ';
@@ -339,16 +346,39 @@ static void tx_process(void) {   /* everything the game has marked valid in its 
     }
     if (sent) { g_r[R_IRQ_STATUS / 4] |= IRQ_TX_OK; irq_update(); }
 }
-static void rx_frame(const u8 *f, u32 len) {   /* into the game's receive ring (lock held) */
+/* Dec 9 (v0.126): frames that find no free receive buffer wait here instead of being lost. The friend's PC lost 73 frames as a mission
+   started (the game busy loading, buffers not yet given back); lockstep inputs were among them, his game waited at step 28 and left the
+   match. Held up to 5 s, 256 frames, in order; given to the game as soon as it has buffers again (every register access and new frame). */
+#define RXQ_N 256
+#define RXQ_B 1536
+static struct { u32 t; u16 len; u8 b[RXQ_B]; } g_rxq[RXQ_N];
+static u32 g_rxq_h, g_rxq_n, g_rx_held, g_rx_late;   /* head, count; frames ever held; held ones given up (too old / queue full) */
+static int rx_put(const u8 *f, u32 len) {   /* 1 = in the game's ring (lock held) */
     u32 ring = g_r[R_RX_RING / 4], n = rx_size();
-    if (!ring || !(g_r[R_RX_CTL / 4] & 1)) { g_rx_drop++; return; }
+    if (!ring || !(g_r[R_RX_CTL / 4] & 1) || !n) return 0;
     u8 *d = PHYS(ring + g_rx_i * 8); u16 cap = *(u16 *)(d + 4), flags = *(u16 *)(d + 6);
-    if (!(flags & RX_AVAIL)) { g_rx_drop++; g_r[R_IRQ_STATUS / 4] |= IRQ_RX_NOBUF; irq_update(); return; }
+    if (!(flags & RX_AVAIL)) return 0;
     if (len > (u32)cap + 1) len = (u32)cap + 1;
     memcpy_(PHYS(*(u32 *)d), f, len);
     *(u16 *)(d + 4) = (u16)len; *(u16 *)(d + 6) = RX_VALID | RX_BIT4;
     g_rx_i = (g_rx_i + 1) % n; g_rx_frames++;
     g_r[R_IRQ_STATUS / 4] |= IRQ_RX; irq_update();
+    return 1; }
+static void rx_flush(void) {   /* lock held */
+    if (!g_rxq_n) return;
+    u32 now = GetTickCount();
+    while (g_rxq_n) {
+        u32 i = g_rxq_h;
+        if (now - g_rxq[i].t > 5000) { g_rx_late++; g_rx_drop++; }
+        else if (!rx_put(g_rxq[i].b, g_rxq[i].len)) break;
+        g_rxq_h = (g_rxq_h + 1) % RXQ_N; g_rxq_n--; } }
+static void rx_frame(const u8 *f, u32 len) {   /* into the game's receive ring (lock held) */
+    rx_flush();
+    if (!g_rxq_n && rx_put(f, len)) return;
+    if (len > RXQ_B) len = RXQ_B;
+    if (g_rxq_n == RXQ_N) { g_rxq_h = (g_rxq_h + 1) % RXQ_N; g_rxq_n--; g_rx_late++; g_rx_drop++; }   /* full: the oldest goes */
+    u32 i = (g_rxq_h + g_rxq_n) % RXQ_N; g_rxq[i].t = GetTickCount(); g_rxq[i].len = (u16)len; memcpy_(g_rxq[i].b, f, len); g_rxq_n++; g_rx_held++;
+    g_r[R_IRQ_STATUS / 4] |= IRQ_RX_NOBUF; irq_update();
 }
 static void deliver_local(const u8 *f, u32 len) {
     if (len < 14) return;
@@ -359,16 +389,18 @@ static void deliver_local(const u8 *f, u32 len) {
     frame_log("received", f, len); lock(); rx_frame(f, len); unlock();
 }
 
+/* the round trip (ms, at least 1) while a direct connection carries the game (punch.h), else 0: netsync.h keeps the input delay shorter then */
+u32 net_direct_rtt(void) { return g_relay && g_relay_heard && (s32)(GetTickCount() - g_relay_heard) < 6000 && g_relay_up == 2 ? (g_relay_rtt ? g_relay_rtt : 1) : 0; }
 /* performance panel (gpu.c perf_sample): totals so far and the relay state: 0 no online play, 1 relay not connected,
    2 relay connected (ping = round trip to the relay, ms), 3 direct play (host / join) */
 void net_stats(u32 *sent, u32 *recv, u32 *drop, u32 *state, u32 *ping) {
     *sent = g_tx_frames; *recv = g_rx_frames; *drop = g_rx_drop; *ping = 0;
     if (g_on <= 0) *state = 0;
-    else if (g_relay) { u32 fresh = g_relay_heard && GetTickCount() - g_relay_heard < 6000; *state = (fresh && g_relay_up) ? 2 : 1; if (*state == 2) *ping = g_relay_rtt; }
+    else if (g_relay) { u32 fresh = g_relay_heard && GetTickCount() - g_relay_heard < 6000; *state = (fresh && g_relay_up) ? (g_relay_up == 2 ? 3 : 2) : 1;   /* 3: the relay helper's direct connection carries the game (punch.h) */ if (*state >= 2) *ping = g_relay_rtt; }
     else *state = 3; }
 u32 nic_rd(u32 off) {
     u32 v;
-    lock();
+    lock(); rx_flush();
     if (off == R_MII_CTL) v = g_r[off / 4] & ~0x8000u;           /* never busy */
     else if (off == R_TX_STATUS || off == R_RX_STATUS) v = 0;    /* idle */
     else if (off == R_TXRX_CTL) v = g_r[off / 4] | 0x8;          /* NVREG_TXRXCTL_IDLE (the driver waits for it after writing BIT2) */
@@ -379,7 +411,7 @@ u32 nic_rd(u32 off) {
 }
 void nic_wr(u32 off, u32 v, u32 mask) {
     if (off != R_IRQ_STATUS) reg_log("wr", off, v & mask);
-    lock();
+    lock(); rx_flush();
     u32 *r = &g_r[off / 4];
     if (off == R_IRQ_STATUS || off == R_MII_STATUS) *r &= ~(v & mask);   /* bits written as 1 are cleared */
     else {
@@ -448,7 +480,7 @@ void nic_service(void) {
             else if (g_online && g_npeer) { u32 m[2] = {MAGIC2, g_room}; p_sendto(g_sock, m, 8, 0, &g_peer[0].a, sizeof g_peer[0].a); }   /* to the server: "here, in this room" */
             else if (!g_host && g_npeer) { u32 m = MAGIC; p_sendto(g_sock, &m, 4, 0, &g_peer[0].a, sizeof g_peer[0].a); }
             if (g_host) for (u32 i = 0; i < g_npeer; ) { if (now - g_peer[i].seen > 15000) { out("  [net] a player left (no data for 15 s)\r\n"); g_peer[i] = g_peer[--g_npeer]; } else i++; } } }
-    {   static u32 ts; if (now - ts > 10000) { ts = now; out("  [net] frames sent "); dec(g_tx_frames); out(" received "); dec(g_rx_frames); out(" dropped "); dec(g_rx_drop); out(" relayed "); dec(g_fwd); out(" players "); dec(g_npeer); { extern u32 g_dpc_waits, g_irql_raises; out(" irql raises "); dec(g_irql_raises); out(" waits "); dec(g_dpc_waits); } out(g_host ? " (host)\r\n" : " (client)\r\n"); } }
+    {   static u32 ts; if (now - ts > 10000) { ts = now; out("  [net] frames sent "); dec(g_tx_frames); out(" received "); dec(g_rx_frames); out(" dropped "); dec(g_rx_drop); out(" held "); dec(g_rx_held); out(" late "); dec(g_rx_late); out(" relayed "); dec(g_fwd); out(" players "); dec(g_npeer); { extern u32 g_dpc_waits, g_irql_raises; out(" irql raises "); dec(g_irql_raises); out(" waits "); dec(g_dpc_waits); } out(g_host ? " (host)\r\n" : " (client)\r\n"); } }
     {   lock(); u32 pend = g_r[R_IRQ_STATUS / 4] & g_r[R_IRQ_MASK / 4]; g_irq_pending = 0; unlock();
         if (pend) raise_vector(0x34); }
 }

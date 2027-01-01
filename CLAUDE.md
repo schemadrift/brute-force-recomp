@@ -249,7 +249,8 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   camera keeps its direction while Flint turns to it (g_hand_on; nohandover.txt). Log: [lockdrop], [lockgap]. (3) Rays are steered / logged only when
   weapon_owner() is the player (squad-mates within 3 m were steered). [lockray] misses print the target's distance, aim point offset and speed.
   HD MOVIES (Nov 28, user: "looks good"): all 40 Bink movies are 640x480 (the mission-start "flyover" M05_CS1 is one: a frame capture
-  showed no GPU draws). tools\hdmovies.py: ffmpeg decode -> Real-ESRGAN x4 (toolsealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
+  showed no GPU draws). tools\hdmovies.py: ffmpeg decode -> Real-ESRGAN x4 (tools
+ealesrgan, downloaded; x4plus 1.7 s/frame + animevideov3
   0.2 s/frame) -> 50/50 average (the user's pick: x4plus alone sharpens the source's stair-steps) -> 1920x1440 -> h264_nvenc ->
   loader\hdmovies\<name>.mp4 (git-ignored, never distributed; resumable; ~21 min and 25 MB for M05_CS1, ~31 h for all 59,903 frames).
   Playback: kernel2.c puts each opened .bik's name in RING pad[109..119] and bumps pad[108]; bfgl.c hd_movie_frame (from present_memory)
@@ -473,4 +474,150 @@ lld-link /subsystem:console /entry:start /base:0x10000 /fixed /dynamicbase:no /l
   Single-player arm poses (sprint) still know only Tex's skeleton.
   v0.119 stretched the models: it counted the bones as parts lying one after another in memory (found 11 of Tex's 90, 44 of Hawk's 94; only those turned). v0.120 takes the
   number from the skeleton (90 / 54 / 90 / 94).
+- Twelfth match (Dec 4, v0.120, several chapters, same world throughout). User: Flint misses in her special, can't pick up / interact, the turn is gone after a new chapter.
+  v0.121 (built, not yet played): (1) `own_bones` looks for the hands (+0x3F8 / +0x3FC) in the bone records at each skeleton's index; the parts lie 0x80 apart only in the
+  first chapter. (2) Online `g_rt` was never set (aim_reticle_keep runs offline only), so Interact (E, `interact_target`) never pressed X; `net_fric` sets it now. (3) In the
+  lock-on special (record flag 8) `net_body` is off: the game's own camera rate and body turn, as before v0.116; `pic_body` leaves it too. (3) changes the steps.
+  User (solo test mode): Flint's special works. Single-player too now: `body_target` leaves the body to the game during `lock_mode()`.
+  User: no mouse in her special offline: aim_is_character kept the game's lock all the time. Now, as online, it lets go while the mouse moved in the last 0.5 s (`mouse_turning`; also aim_reticle_keep's pull).
+  Then "missing shots": aim_fix still steered each special shot at an enemy it chose (shot_target), wherever the mouse aimed. Now the special's shots are the game's own, as online (oldspecialshots.txt = the steering).
+- "Big fps drops" in the twelfth match (m13, user host): bursts where the host waited for the friend's inputs (up to ~200 ms at a time, 1-2 s of every 2 s at worst,
+  "fewest ready 0"); its own delay (8) never changed: only a joined PC raised its delay, on its own waits, which helps the OTHER PC. (The "[sync] check ... waited" counts are
+  GetTickCount-coarse: a wait counts from 16 ms.) v0.121: a PC that waited 32 ms or more sets flag 0x80 in its records for 1.5 s (`net_waiting`); every other PC then raises its
+  own delay by 2 (at most every 2 s, up to 20; `net_peer_wait`), and lowers it by 2 after a minute without. diff_rec now reads only bits 5-6. Changes the records: all need it.
+  Also some drops with no waiting at all (86% shown, e.g. after loads): not looked into.
+- v0.121 published. User: Flint misses a lot (single-player, special): all 157 shots had no lock (`locked_now` 0, the mouse moving), and left to the game they went where its aim points, not at our crosshair. v0.122: in the special only locked shots are the game's; the rest take the crosshair re-aim.
+  User: "missing all shots now" (as the old comment there said: crosshair aim in the special made her miss). Back to the game's shots (v0.121); every special shot now logs
+  "[specialaim]" (angle from the crosshair, sideways, locked, mouse moving, target) to see which ones miss.
+  User: in her special the reticle disappears, the lock box instead (single player: the game's lock never caught; measured her shots 2-9 degrees from the screen centre, mostly
+  up/down). So aiming was blind. Now: pad[58] = heartbeat while lock_mode() offline; bfgl.c present_tex draws our ring at (320, 192), radius = the shots' spread (pad[54]). Special shots go
+  to the crosshair with the usual spread, except with the loader's lock on a target and the mouse still (then the old steering at it).
+- Dec 6, Flint's special in single player, after more tests (unpublished, version still 0.122): the ring is gone (user). `is_flint`: Flint keeps the game's own body turn,
+  camera rate and picture (flintturn.txt = ours), online too. User: "aim at whatever the lock-on box is locked on to": `box_target` = the targeting object's (g_rt) +0x5D0.
+  Most of her bullets never reached bray_wrap (10 of many): `shot_fix` now also works offline and sets each bullet's direction (weapon +0x25C + barrel x 12) at `box_point`
+  (its position, chest high, 50 ms lead from +0x710) just before it fires; zt_refresh keeps g_zT on the boxed enemy as long as the box is on it. Then 13 of 17 hit, 4 struck
+  scenery in between: a blocked one moves the next to the next part (`g_box_part`: chest, head part +0x3E8, hips; log "[boxpart]"). Log "[boxshot]" counts the aimed bullets.
+- Dec 6, later (v0.122): on our shoulder camera the game seldom locked in her special (shots missed); on the game's camera every shot hit (user). Now her special uses the
+  game's camera: `spec_gamecam` (on from the first energy drain until 0.2 s after it stops; a 1-2 frame lock_mode drop is ignored; re-arms on a new special), slid in/out over
+  0.35 s (`cam_slide`, g_sl_*), her fade (+0x72C) held at 1 while drawn, the old lock camera off. Online the same in `pic_begin` (picture only). Bug found: `now - (now | 1)`
+  unsigned read as 49 days: use (s32). The camera turning lock is on in the special (net_camrate: online from record flags 8 + 1 and skill 2; offline g_sl_game).
+  Offline the special now uses only the game's lock box (no 45 m loader lock, no nearest-enemy fallback) unless nospecialgamecam.txt. Flint's turning fixes are default
+  (noflintturn.txt = off). Online scope: zoom-in lift onto the point under the shoulder reticle from the scope eye (net_fill, in the sent pitch), and a zoomed player's hit
+  ray steered to that character's facing + aim pitch (bray_wrap, all PCs: changes the steps). Zoom hint: input.c `zoom_hint` (current gun = [char +0x2E8] +0x164, type 0x14,
+  zoom levels [+0x228] +0x16C, from 0x124840) -> RING pad[112] / pad[113] (key of KB_R3) -> bfgl.c `hint_draw` ("Press X to zoom", bottom middle, 3.5 s). nozoomhint.txt = off.
 - nettest.txt = solo missions with the online code, good for testing the picture alone. Delete it before a real match.
+
+### Co-op lobby and profiles (Dec 7-8, v0.123)
+- Lobby: roster on the right, lab scene with 4 podiums and the heroes (bfgl.c lab_*). Keys: H choose hero (A/D, Space, Esc), C edit loadout (offline
+  weapons only), Enter = ready. Change a lobby player's hero only with input.c set_hero (the game's accept steps).
+- The hero/gun models (loader\lobby\char*.bin, weapons.bin) come from the game's data: NEVER put them in the download. The installer builds them on
+  each PC from the player's own game: tools\make_lobby.py (11 archives: common, e01, e05..e40, m09_b - this order gives byte-identical files), run with
+  the official portable Python 3.15.2 from python.org (SHA-256 checked), stamp lobby\made_v1.txt (rename it to rebuild after a change). names.json /
+  enums.json stay out (game data): lobby_names.json = the 319 names the tools' code spells out; lobby_weapons.py also accepts object-type 20 (OT_WEAPON).
+  lobby\sockets.bin (our own hand measurements) is shipped.
+- Razorback off by default (razorback.txt = on); MK-ASLT back. This changes weapon stats online: all players need the same version.
+- Profiles: R on the PROFILES screen renames (input.c rn_screen; loader\profile_names.txt maps real save names to shown ones; save calls hooked).
+  profile.xmb holds the shown name, and its header +0xC is a checksum = the game's name hash (loader\bfhash.h) over the whole file with that field 0.
+  The bottom "New Profile" hint is off screen (kbmenu_patch.py); bfgl.c rn_hint_draw draws an R key cap + "Rename" there.
+- Text: key caps anti-aliased; the 3 font sheets (hashes 0x4FA6C9A6, 0xE9CD59C5, 0xF16D0ACD) rebuilt 4x sharp with mipmaps (font_build; nofontsharp.txt = off).
+- v0.124 (Dec 9): friend had NO input at all on v0.123: rn_screen's close_until (0 at start) was compared signed against GetTickCount; on a PC up over
+  24.8 days that read as "closing" forever and wiped every key and button. Same trap as Milestone 100: test a timer for 0 first.
+- Test aid (Dec 9, user: "All working"): loader\uptimetest.txt (days, default 25) moves GetTickCount in bfcore.dll and bfview.exe (ticktest.h, IAT redirect) to
+  test long-uptime bugs; the log says "UPTIME TEST". Built locally, not in v0.124.
+- v0.125 (Dec 9, user: "make it so we cant ready up until we pick a hero and give us a prompt saying so"): input.c class_screen holds back the lobby's ready
+  (A / Enter / START) until CHOOSE HERO was confirmed this lobby visit; RING ui[19] = prompt (1 pick a hero, 2 hero taken, | 0x100 just held back), drawn by
+  bfgl.c on the roster's count line. hero_taken: a hero held by a READY player on another PC (every record starts as Tex, so unready ones say nothing);
+  CHOOSE HERO skips those. The game's SELECT CHARACTER screen (0xEBAD668D, shown to a joiner after ready) is accepted at once with the lobby pick (sc_auto:
+  list child 0x17E9B6BD of menu +0x74, items +0x24 = name hash, +0x70 = index, then A). Not yet tested with two PCs.
+- v0.126 (Dec 9): the friend's game lost 73 received frames as the mission started (no free receive buffer while loading), waited at step 28
+  and left the match. net.c now holds such frames (g_rxq, 256 frames, 5 s, in order) and hands them over on every NIC register access / new
+  frame (rx_flush). "[net] frames" line: held N late M. Not yet tested with two PCs.
+- v0.127 (Dec 9): two matches ended after 2-4 s Wi-Fi stalls on the user's side (relay ping 1.9 s). At match start (0x1EF613, state 5) the session object
+  [net +0x10] +0x30 = 4000 ms is the silence after which a player is reported (0x2D2AC1 -> listeners' vfunc 4) and dropped; netsync.h net_patch makes it
+  15000 (log "a silent player is dropped after 15 s"). Reading of the code, not yet confirmed by a stall in a real match. All players need it.
+- Direct connections (Dec 13, unpublished, will be v0.128): the relay is TCP, so one lost packet held every later one back ~200 ms (the 204 ms "longest"
+  waits in laggy matches; the user's line lost 2.5-11% past the router). loader\punch.h (part of bflist.c, read its header): STUN (Cloudflare + Google)
+  for the public address, an "announce" (ethertype 0x88B5, "BFHP") broadcast through the relay room every 2 s, UDP hole punching to the other player's
+  public + home address, then game frames to that console go straight over UDP with the previous 2 frames as spare copies (sequence numbers drop
+  duplicates). No direct path in 15 s = relay (retry 30 s); silent 1 s = back to the relay. No worker change. Panel: "DIRECT to the other PC ping N"
+  (BFNP state 2 -> net.c state 3). relay_log.txt: "hole punch: easy/hard", "direct connection to player ..:xx up / lost", "direct: sent, received,
+  saved by spare copies". nodirect.txt = relay only; punchloss.txt = test aid, drops 1 in 8 direct packets. Tested with two helpers on this PC in a
+  private room (scratchpad punchtest.ps1): up in ~1 s, all frames, 0 duplicates; with punchloss 124 lost packets covered in 30 s. The user's side: easy
+  router (same public port to 3 STUN servers, no shared ISP address). Not yet tested with two PCs; the friend's router is unknown.
+- v0.128's first real use (Dec 13): the user's helper got a direct connection to another player (23 ms round trip, up 52 s in the lobby; no match data yet).
+- Crash Dec 13 (single player, m04_c, at 0x2CCC1D, about an hour in): an AI line-of-sight ray through the level's collision tree met a piece whose first word
+  (distance to its points) had been overwritten by 0x3DC2710C (0.0949). Writer NOT found: the full dump (%LOCALAPPDATA%\CrashDumps) has no pointer near
+  it in the loader's data. loader\ledge.h (v0.129) remembers and puts back such words and logs "[ledge]" with the words around: read that line to find
+  the writer. Repair logic tested on its own only; only the ray path is guarded, not the physics' other uses of the pieces.
+- First match over a direct connection (Dec 13, v0.129, user host): 34 minutes, 23 ms median ping, 58.7 fps average, 626 frames saved by spare copies, same world to the end
+  over several chapters; the friend left on purpose. User: "guns and bullets are lagging a bit behind the actual aim and the characters feel like they slide a bit when
+  changing direction". Cause found by the log: the host's input delay averaged 11 steps (190 ms), up to 20, ratcheting up after each short wait. v0.130, not yet
+  played: `delay_direct` in netsync.h (floors 5 host / 8 joined, only over a direct connection under 60 ms; olddelay.txt = old). Chosen with a simulation of two PCs.
+  If guns still trail after that, look at the picture's own lead (pic_body) next. Say in chat before closing the game for a build.
+
+### The lobby as the last screen (Dec 14, published in v0.131; works alone in the lobby and a mission; not yet with two PCs)
+- `loader/lobby.h` (part of input.c; read its header). The hero is record +0x10 (name hash; flags 4 | 0x20, accepted at 0xF2E40, list 0xF39F1075). **+0x98 / +0x14 are the
+  TEAM**, so the Dec 8-9 notes on set_hero / sc_auto above are wrong and that code is gone: the lobby pick never counted before.
+- Each player's choice (hero, two weapons, picked, ready) travels in the record's spare bytes +0xA5..+0xA7 (`lb_make` / `lb_get`). Enter = ready on / off; the host's PC goes on by
+  itself once all joined players are ready with different heroes. JOIN CAMPAIGN (0x0130D4E8) is passed by `lb_join_stage`, hidden by the viewer (RING ui[100], ui[101] = all ready).
+  25 s without a start, or a message box, gives the game's own screen back. Log: "[lobby]".
+- Weapons: the old hook (0x8857D) is the deathmatch squads only. Now `lb_give` after 0x112F45 (campaign) and 0x112FB6 (level), each chapter. A level holds only some guns: others
+  keep the usual one (log "[loadout] ... is not in this level"). Online, one player with an older version = usual weapons for all. Changes the steps: all need the same version.
+- Start alone (Dec 14, user: "works"; 4,215 steps alone, about a minute, and Tex got his missile cannon): a ready host with nobody else joined presses S in the lobby. `lb_solo` lowers the game's two-console checks (0xF53DC, 0xF30AF, 0xF6304)
+  only while that is on. Log "[lobby] starting alone". Since v0.131 only with loader\startalone.txt (user: not in the download; the "Press S" hint is hidden too).
+
+### Side steps and diagonals (Dec 14, published in v0.131; user: "feels good"; not played online)
+- `loader/strafe.h` (part of input.c; read its header). The game picks the run / side / back clip in 0x1195C0 by comparing the body's heading (+0x434) with the aim; the side clips are made
+  for a body standing 90 degrees away from the aim. `body_target` held the body at the aim, so only the plain run ever came; and a full stick is MT_DASH (8), which has no side steps.
+  Now: left / right = side clip + body eased 90 degrees (0.25 s); diagonals = body at the aim, hips and legs turned up to 35 degrees in the picture only; dash only straight forward, the
+  other directions run at the dash's speed (`sf_speed`). Body, clip and speed are part of the step: all players need the same version. A friend's hips do not turn on this PC (picture of the own player only).
+- Code that turns the picture by "aim - body heading" must add `sf_yaw(c)`. Log "[strafe]": direction (1 ahead, 2 back, 3 side, 4 / 5 diagonal), motion id. nosidestep.txt = off (offline only).
+- User: "working but the upper half doesn't look right", "lean in the direction a bit": upper body and gun now tilt toward the movement (12 degrees sideways, 8 on a diagonal; `sf_lean_mat`, picture only,
+  about the aim's forward axis so the gun keeps its direction). A gun that is not in the hands and hangs below the hips goes with the legs (`sf_holster`). Not yet judged.
+- Brutus' dash (legs and left hand) stays on forward diagonals, the whole body turned toward the movement (`sf_brutus`: type +0x324 == 1; CSKILL enum 0x3BD810 = {name id, string, value}:
+  0 none, 1 Brutus, 2 Flint, 3 Tex). Aiming gives the upright run. The other heroes take the run with hips turned on diagonals.
+
+### Name tags (Dec 14, v0.132; user: "they look good")
+- User: "add friendly gamer tags over their heads". Online, the other players' names over their heads: netsync.h `tags_send` (from cam_build: the head part +0x3E8 joint + 0.45 m,
+  projected with our camera and the game's projection) -> RING ui[160..] -> bfgl.c `tags_draw` (green, dark outline, smaller / fainter far away, grey when dead, seen through walls).
+  Names = what the lobby showed (lobby.h g_tag_nm). Picture only: mixing versions is fine. tagtest.txt = also over your own character; notags.txt = off.
+
+### Drawing speed and the falling camera (Dec 14, v0.133; not yet judged by the user)
+- Busy jungle (m05_a, ~2,000 draws/frame) showed ~35 fps with the game at 62: bfview 97-100% busy. perf_profile.txt: draw_idx 424, draw_imm 232, swap 127, zpass 92 ms/s.
+  (1) vsh_setup sent all 192 constants (3 KB, ~190 MB/s) whenever any changed; now only the union of the changed ranges since that program's last upload (g_cl, last 64
+  changes; locations u_c + i checked once per program, PROG.cok; prog_locs resets cgen/cok for reused slots). (2) Immediate draws use their own VAO with fixed pointers into
+  the streaming ring, each draw on a 256-byte vertex (first = offset / 256), instead of 32 attribute calls per draw. olddraw.txt (live) = both old. First look: 2,200 draws ~45-48 fps.
+  Next candidates: redundant attribute pointer calls in do_draw_idx, fewer per-draw uniform/state calls, multi-draw.
+- "Character jitters when jumping off high ramps": cam_build's pivot height smoothing (k = 12 dt) trailed a fall up to 0.6 m and then snapped, over and over. Now at most 8 cm
+  behind (input.c, py_s). nocamheightsmooth.txt = no smoothing.
+
+### Controllers and UPDATE NOW (Dec 15, v0.134; the user plays with a PS4 controller)
+- `loader/pad.h` (viewer): XInput pads, DS4 / DualSense over raw HID, icons. `loader/padmap.h` (game side): layout (padbinds.txt; White -> RB, Black -> LB, rest original), AUTO / KEYBOARD / CONTROLLER
+  (inputmode.txt; AUTO = the one used last), crouch on / off, always sprint with the stick well forward. RING ui[220] kind, [222] controller plays, [224..227] layout. No PlayStation pad here: its HID part is untested.
+- Pause menu KEY BINDING/BUTTON LAYOUT = one page, two columns (user's choice), three texts in kb_screen (slots found by their first words: no other string may start the same way). Text after its end is 0 while
+  open: padding spaces are drawn as letters (27 fps). SENSITIVITY: mouse rows 0-2, controller rows 3-5 (pad_speed.txt, 50 = original; AIM = aim button held), applied in padmap.h pad_look.
+- Update: `bflist.exe update <pid> <version>` (update.h) asks GitHub for the newest release -> ui[232..238]; button in bfgl.c upd_draw, upd_poll in input.c; play.bat then runs `dist/update.ps1` (download, SHA-256, backup,
+  install.ps1 -Update, restart; log update_log.txt). Never in this dev folder (needs play.bat + update.ps1 beside the loader). Version: bump version.h too. Tests: updatetest.txt (pretend to be v0.1), winshot.txt (F12 -> win.bmp),
+  noupdate.txt = off. The release asset must stay named BruteForceRecomp.zip.
+- While the controller plays, its right stick IS the mouse (gpu.c view_mouse adds g_vs_x / g_vs_y over time; 0.0004 rad per count): our camera, aim and online records (user: the original camera and no aim were
+  wrong). So no aim assist, and the profile's inverted look is not followed. Default: LT = aim (hold), grenade on R3. Only Flint zooms (user): each press of aim (LT / right mouse button) with her scoped gun steps level 1, 2, out (padmap.h auto_zoom, log [autozoom]); then g_aiming stays 0 (aim_held): shoulder aim and zoom fought over the camera. No Zoom key any more. Lobby panels (bfgl.c ro_pad / ro_pad_blit): a row of drawn controller buttons under the keyboard row while a controller is connected (ui[220]); the zoom prompt is gone (user). The user's PS4 pad is read (Dec 15).
+
+### All 27 weapons in every chapter (Dec 15) - BROKEN, TURNED OFF, not in the installer
+- **The level is invisible with a pack on** (e16: only characters and HUD drawn; user: "the game is totally broken"). Off through loader/noweapons.txt; installer step 2c and add_weapons.py/xmbedit.py taken out of the download. Do not turn it on again without telling the user it is a retry.
+- Cause NOT found. Ruled out: lost, changed or duplicate items in objects/materials/textures/objecttypes; the level mesh (its commands, points, materials are byte-identical); memory; the header count _e27fc8e7 (= number of blocks with (_0fdf830e & 0xffff) >= 0x514 and a high word, 20 bytes each at 25e1f1; matches in all 38 chapters and in the packs); positions stored in other files. Draws per frame were normal (604 against 490), so the level is sent but not seen: look at run time (world drawer 1f4a90, render states, world-materials, textures), not at the file layout.
+- The level mesh (last in every chapter) is one block of ready GPU commands at the end of the index part; 1f4a90 finds it as first world block index - [level+0x88] (3336 on e16), size [level+0x8c].
+- Dec 15: the panel is called EDIT LOADOUT and lists only weapons that EVERY chapter of the chosen mission defines, plus the usual one (lobby.h g_lo_lv, lb_avail, lo_cur; masks from the original objecttypes files). Mission = session record (0x1ED100, +0x184 level name, host and joined PC alike). Unknown mission or packs on: everything. A saved choice the mission lacks is shown and sent as the usual gun, loadout.txt keeps it. Log: "[loadout] mission e16: weapons 0x...". Seen in real lobbies (log: m03, e16).
+- A chapter's files only hold the weapons its mission uses, so EDIT LOADOUT's choice was dropped (log "[loadout] ... is not in this level"; e16 has no L-Shot-50 = standard_rifle).
+- tools/add_weapons.py GAME loader/weapons: per campaign chapter one .bfw with the missing weapons and all they need (object types, archetypes, meshes, collision, materials, textures, sounds; found by name hash; donors m09_b, m07_c, m14_c). All chapters' name tables are the same. Sound ids stay sorted; vertex offsets in .ivd count from the file start, so they grow with the index part.
+- patch.c wpn_check: when the game opens p5\<chapter>\world-materials.xmb, all files are checked (size, CRC-32) and written, or none. noweapons.txt = off (a chapter already changed: delete its xbox_hdd\p5 folder).
+- Online: the lobby choice carries 0x2C (has the packs) or 0x2B; a mix = usual weapons for everybody. Made per PC by install.ps1 step 2c (weapons\made_v1.txt); game data, never distribute loader/weapons.
+- Dec 15: Flint's scope clicks (padmap.h auto_zoom): counted (3 wait, 0.6 s), 50 ms on + 50 ms off, a trigger half let go counts as released (g_pad_tap); the game's 0.85 / 0.9 s wait between steps is patched out (zoom_hooks, 0x1223D6 and 0x122470): step-affecting, so online both PCs need the same version.
+
+### Busy scenes at 60 fps (Dec 16, v0.135; user: "Smooth now")
+- E23 (2,400-3,300 draws/frame) ran 23-28 fps, bfview 99% busy. Found by sampling the viewer thread from outside (suspend, read its position and first return address in our code, symbols from a /debug link). Removed:
+  the panel's own timers (~9%: PM/PT slots now only every 8th frame, GPU timers every 64th command), glBufferSubData per draw (~9%: sring_put writes persistently mapped memory, 3 x 8 MB with fences; noringmap.txt at start = old),
+  CMP normals cache of 512 entries thrashing and linear searches (now 4096 + hash chains, also vbuf_get), GetFileAttributesA("realquads.txt") at every terrain test (~3%). Result in the same scenes: ~56 fps.
+- Then the driver's own worker thread was the limit (the wait shows up in the probe's glReadPixels; GPU only 33%), and the game filled the 32 MB queue (~5 frames late). do_draw_idx now sets only attributes that differ from the last
+  indexed draw (g_va2, va2_forget / va2_leave: gl_pump forgets them before draws that use other arrays; oldattribs.txt live = all), and input.c lag_limit makes the game wait while more than 2 pictures are queued (solo only; nolagcap.txt).
+  First look: 60 fps at 2,400-2,800 draws, only 4 s measured. Online the lag limit is not used.
+- If it must go further: anything returning a value from OpenGL (glReadPixels, query results, fences) waits for the driver's worker thread.

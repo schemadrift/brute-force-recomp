@@ -6,15 +6,20 @@ folder (the folder that holds default.xbe and the data folder). This download co
 
 Install
 -------
-Double-click Install.bat. It finds your game folder (or asks for it) and adds a "Brute Force" shortcut to the desktop and
-Start menu. Run it again any time to change the game folder or to update.
+Double-click Install.bat. It asks where to install (press Enter for the usual folder, B to browse, or type a path, for
+example D:\Games\Brute Force). Everything stays in that folder: the program, your saves, settings and logs. It then finds
+your game folder (or asks for it) and adds a "Brute Force" shortcut to the desktop and Start menu. Run it again any time
+to change the game folder or to update; UPDATE NOW updates the folder it is in.
 
 Playing
 -------
 - The game starts full screen. F11 or Alt+Enter switches to a window and back.
 - Click in the game to use the mouse (it is then captured); F10 lets it go. F12 saves a screenshot (shotN.bmp).
 - Keyboard and mouse: WASD move, mouse aim, left click fire, right click aim, Left Shift sprint, Q / middle click grenade,
-  Esc = START (pause). All keys can be changed in the pause menu under KEY BINDINGS. An Xbox / XInput controller works too.
+  Esc = START (pause). Crouch is on / off.
+  Xbox and PlayStation controllers work: the game uses the one you touched last (or pick one: pause menu, KEY BINDING/BUTTON LAYOUT,
+  where keys and buttons can be changed). A controller always sprints. SENSITIVITY has sliders for the mouse and for the controller.
+  UPDATE NOW in the menus turns green when there is a newer version: it downloads and installs it and starts the game again.
 
 Online play (PLAY ONLINE)
 -------------------------

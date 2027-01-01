@@ -18,6 +18,7 @@ IMP void *WINAPI HeapAlloc(HANDLE, DWORD, u32);
 IMP BOOL WINAPI HeapFree(HANDLE, DWORD, void *);
 IMP DWORD WINAPI GetTickCount(void);
 IMP DWORD WINAPI GetFileAttributesA(const char *);
+static int solo_on(void) { static u32 on, tl; u32 now = GetTickCount(); if (!tl || now - tl > 1000) { tl = now | 1; on = GetFileAttributesA("startalone.txt") != 0xFFFFFFFF; } return on; }   /* Dec 14: start alone is a test aid, not in the download */
 IMP BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *);
 IMP BOOL WINAPI QueryPerformanceCounter(long long *);
 IMP BOOL WINAPI QueryPerformanceFrequency(long long *);
@@ -87,7 +88,7 @@ GL_FN(void, glUseProgram, (GLuint)) GL_FN(GLint, glGetUniformLocation, (GLuint, 
 GL_FN(void, glUniform4iv, (GLint, GLsizei, const GLint *)) GL_FN(void, glUniform2iv, (GLint, GLsizei, const GLint *)) GL_FN(void, glUniform4f, (GLint, f32, f32, f32, f32)) GL_FN(void, glUniform2f, (GLint, f32, f32))
 GL_FN(void, glDeleteProgram, (GLuint)) GL_FN(void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) GL_FN(void, glEnableVertexAttribArray, (GLuint)) GL_FN(void, glBindAttribLocation, (GLuint, GLuint, const GLchar *))
 GL_FN(void, glBlendEquation, (GLenum)) GL_FN(void, glBlendColor, (f32, f32, f32, f32)) GL_FN(void, glActiveTexture, (GLenum)) GL_FN(void, glGenVertexArrays, (GLsizei, GLuint *)) GL_FN(void, glBindVertexArray, (GLuint))
-GL_FN(void, glBindFragDataLocation, (GLuint, GLuint, const GLchar *)) GL_FN(void, glGenerateMipmap, (GLenum))
+GL_FN(void, glUniform1f, (GLint, f32)) GL_FN(void, glBindFragDataLocation, (GLuint, GLuint, const GLchar *)) GL_FN(void, glGenerateMipmap, (GLenum))
 
 static void *glp(const char *n) { void *p = wglGetProcAddress(n); return (p == 0 || p == (void *)1 || p == (void *)2 || p == (void *)3 || p == (void *)-1) ? 0 : p; }
 
@@ -228,15 +229,19 @@ static const char *key_cap(u32 vk, char *b) {   /* a key cap's label: at most 4 
     if (vk >= 0x60 && vk <= 0x69) { b[0] = 'N'; b[1] = (char)('0' + vk - 0x60); b[2] = 0; return b; }
     if (vk >= 0x70 && vk <= 0x7B) { u32 f = vk - 0x6F; b[0] = 'F'; if (f >= 10) { b[1] = '1'; b[2] = (char)('0' + f - 10); b[3] = 0; } else { b[1] = (char)('0' + f); b[2] = 0; } return b; }
     b[0] = '?'; b[1] = 0; return b; }
+static u8 g_playout[16] = {0, 1, 2, 3, 5, 4, 9, 7, 8, 6, 10, 11, 12, 13, 14, 15}; static u32 g_pctl, g_pps;   /* the controller (pad.h) */
 static void kb_poll(void) {   /* keybinds.txt (input.c writes it; Pause/START is always Esc) and nokeyicons.txt, once a second */
-    static u32 tl; u32 now = GetTickCount(); if (now - tl < 1000) return; tl = now;
+    static u32 tl, pl; u32 now = GetTickCount(), ps = 0;
+    u8 lay[16]; for (u32 i = 0; i < 16; i++) lay[i] = (u8)i; lay[4] = 5; lay[5] = 4;   /* Dec 15: the controller's buttons: in play the player's layout, in the menus the usual ones (as padmap.h pm_apply) */
+    if (g_r && g_r->ui[222]) { int gl_gameplay(void); if (gl_gameplay()) for (u32 i = 0; i < 16; i++) lay[i] = (u8)(g_r->ui[224 + i / 4] >> (i % 4 * 8)) & 15; ps = 1 | (g_r->ui[220] == 2) << 1; for (u32 i = 0; i < 16; i++) ps = (ps ^ lay[i]) * 16777619u; }
+    if (ps == pl && now - tl < 1000) return; tl = now; pl = ps;
     u8 v[22]; for (int i = 0; i < 22; i++) v[i] = g_kbv[i];
     HANDLE f = CreateFileA("keybinds.txt", 0x80000000, 1, 0, 3, 0x80, 0);
     if (f != (HANDLE)-1) { char s[600]; DWORD n = 0; ReadFile(f, s, sizeof s - 1, &n, 0); CloseHandle(f); u32 k = 0, x = 0; int any = 0;
         for (DWORD i = 0; i <= n && k < 22; i++) { char c = i < n ? s[i] : 10; if (c >= '0' && c <= '9') { x = x * 10 + (u32)(c - '0'); any = 1; } else if (c == 10) { if (any && x > 0 && x < 256) v[k] = (u8)x; k++; x = 0; any = 0; } else if (c == '#') { while (i < n && s[i] != 10) i++; i--; } } }
     v[13] = 0x1B;
-    u32 on = GetFileAttributesA("nokeyicons.txt") == 0xFFFFFFFF, sig = 2166136261u; for (int i = 0; i < 22; i++) sig = (sig ^ v[i]) * 16777619u; sig ^= on;
-    if (sig != g_kb_sig) { g_kb_sig = sig; for (int i = 0; i < 22; i++) g_kbv[i] = v[i]; g_keyicons = on;
+    u32 on = GetFileAttributesA("nokeyicons.txt") == 0xFFFFFFFF, sig = 2166136261u; for (int i = 0; i < 22; i++) sig = (sig ^ v[i]) * 16777619u; sig ^= on; sig = (sig ^ ps) * 16777619u;
+    if (sig != g_kb_sig) { g_kb_sig = sig; for (int i = 0; i < 22; i++) g_kbv[i] = v[i]; g_keyicons = on; g_pctl = ps != 0; g_pps = g_r && g_r->ui[220] == 2; for (u32 i = 0; i < 16; i++) g_playout[i] = lay[i];
         for (u32 i = 0; i < NTC; i++) if (g_tc[i].tex && ((g_tc[i].w == 128 && g_tc[i].h == 256) || (g_tc[i].w == 256 && g_tc[i].h == 512))) g_tc[i].hash ^= 0x13579BDF; } }   /* the sheets are decoded again */
 /* the button cells of the sheet (x0, y0, x1, y1 inclusive) and the binding each shows (index into g_kbv) */
 static const struct { u8 x0, y0, x1, y1, kb; } g_cells[] = {
@@ -250,12 +255,24 @@ static const struct { u8 x0, y0, x1, y1, kb; } g_cells[] = {
     {0, 138, 15, 150, 17}, {34, 136, 47, 151, 16}, {66, 138, 81, 150, 18}, {0, 153, 13, 168, 15} };
 #define KS 4   /* the sharper copy's scale */
 static u32 g_keysheet[128 * KS * 256 * KS];
+static void cap_label(u32 *dst, u32 pitch, u32 w, u32 h, const char *label, f32 size);
 static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* a dark rounded key cap with a light rim and the label in white */
     u32 r = (w < h ? w : h) / 4; if (r < 2) r = 2;
+    /* Dec 8 (user: "a bit jagged"): the rounded outline and the rim are anti-aliased, 4x4 samples per pixel */
     for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) {
-        s32 dx = 0, dy = 0; if (x < r) dx = (s32)(r - x); else if (x >= w - r) dx = (s32)(x - (w - r - 1)); if (y < r) dy = (s32)(r - y); else if (y >= h - r) dy = (s32)(y - (h - r - 1));
-        u32 d2 = (u32)(dx * dx + dy * dy), in = d2 <= r * r, rim = in && (x < 2 || y < 2 || x >= w - 2 || y >= h - 2 || d2 > (r - 2) * (r - 2));
-        dst[y * pitch + x] = !in ? 0 : rim ? 0xFFE6E6E6 : 0xFF14161A; }
+        u32 nout = 0, nin = 0; f32 R = (f32)r, Ri = (f32)r - 2.0f, W = (f32)w, H = (f32)h;
+        for (u32 sy_ = 0; sy_ < 4; sy_++) for (u32 sx_ = 0; sx_ < 4; sx_++) {
+            f32 fx = (f32)x + ((f32)sx_ + 0.5f) * 0.25f, fy = (f32)y + ((f32)sy_ + 0.5f) * 0.25f;
+            f32 dx = R - fx > 0 ? R - fx : fx - (W - R) > 0 ? fx - (W - R) : 0, dy = R - fy > 0 ? R - fy : fy - (H - R) > 0 ? fy - (H - R) : 0;
+            if (dx * dx + dy * dy > R * R) continue; nout++;
+            f32 ix = fx - 2.0f, iy = fy - 2.0f, IW = W - 4.0f, IH = H - 4.0f;   /* the inside of the rim: 2 px in */
+            if (ix < 0 || iy < 0 || ix > IW || iy > IH) continue;
+            f32 ex = Ri - ix > 0 ? Ri - ix : ix - (IW - Ri) > 0 ? ix - (IW - Ri) : 0, ey = Ri - iy > 0 ? Ri - iy : iy - (IH - Ri) > 0 ? iy - (IH - Ri) : 0;
+            if (ex * ex + ey * ey <= Ri * Ri) nin++; }
+        if (!nout) { dst[y * pitch + x] = 0; continue; }
+        u32 k = nin * 255 / nout, a = nout * 255 / 16;   /* k: share of the dark face among the covered samples */
+        u32 cr = (0xE6 * (255 - k) + 0x14 * k) / 255, cg = (0xE6 * (255 - k) + 0x16 * k) / 255, cb = (0xE6 * (255 - k) + 0x1A * k) / 255;
+        dst[y * pitch + x] = a << 24 | cr << 16 | cg << 8 | cb; }
     {   /* a drawn mouse (\x03 left, \x04 right, \x05 middle button, \x06 wheel up, \x07 wheel down): the body outlined, the button filled */
         u8 m = (u8)label[0];
         if (m >= 3 && m <= 7 && !label[1]) {
@@ -273,6 +290,8 @@ static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* 
                 u32 ax = bx + bw2 + (w - bx - bw2) / 2, ah = h / 5, ay = m == 6 ? by + bh2 / 4 : by + bh2 * 3 / 4;
                 for (u32 k = 0; k < ah; k++) { u32 row = m == 6 ? ay - ah / 2 + k : ay + ah / 2 - k, half = k * (w - bx - bw2) / (2 * ah) + 1; for (u32 x = ax - half; x <= ax + half && x < w; x++) if (row < h) dst[row * pitch + x] = 0xFFFFFFFF; } }
             return; } }
+    cap_label(dst, pitch, w, h, label, 0.80f); }
+static void cap_label(u32 *dst, u32 pitch, u32 w, u32 h, const char *label, f32 size) {
     /* the label: drawn white on black with GDI into a small bitmap, its brightness used as coverage */
     static void *dc; static u32 *bits; static u32 bw, bh; void *bmp = 0;
     if (!dc) dc = CreateCompatibleDC(0);
@@ -283,7 +302,7 @@ static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* 
     int len = 0, issym = 0; u16 wl[8]; while (label[len] && len < 7) { u8 c = (u8)label[len]; if (c >= 0x10 && c <= 0x19) { wl[len] = sym[c - 0x10]; issym = 1; } else wl[len] = c; len++; }
     const char *face = issym ? "Segoe UI Symbol" : len >= 4 ? "Arial Narrow" : "Arial";   /* symbols; four letters in the narrow face */
     /* the label as large as fits (inside the rim), heavy weight */
-    int fh = (int)(h * 0.80f), tw = 0; void *font = 0;
+    int fh = (int)((size < 0.7f && w < h ? w : h) * size), tw = 0; void *font = 0;
     for (; fh >= 6; fh--) { if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 900, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED */, 0, face);
         SelectObject(dc, font); s32 sz[2]; GetTextExtentPoint32W(dc, wl, len, sz); tw = sz[0]; if (sz[0] <= (s32)(w * 0.86f) && sz[1] <= (s32)(h * 1.05f)) break; }
     SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF);
@@ -299,10 +318,13 @@ static void keycap(u32 *dst, u32 pitch, u32 w, u32 h, const char *label) {   /* 
         u32 rb = ((o >> 16) & 255) * (255 - a) / 255 + a, gb = ((o >> 8) & 255) * (255 - a) / 255 + a, bb = (o & 255) * (255 - a) / 255 + a, al = (o >> 24) > a ? (o >> 24) : a;
         *p = al << 24 | rb << 16 | gb << 8 | bb; }
     SelectObject(dc, ob); DeleteObject(bmp); if (font) DeleteObject(font); (void)tw; (void)bw; (void)bh; }
+static f32 ms_sqrt(f32 v);
+#include "pad.h"
 static void keysheet_build(const u32 *src) {   /* src: the decoded 128x256 sheet */
     for (u32 y = 0; y < 256 * KS; y++) for (u32 x = 0; x < 128 * KS; x++) g_keysheet[y * 128 * KS + x] = src[(y / KS) * 128 + x / KS];
     for (u32 i = 0; i < sizeof g_cells / sizeof g_cells[0]; i++) {
         u32 x0 = g_cells[i].x0, y0 = g_cells[i].y0, w = g_cells[i].x1 - x0 + 1, h = g_cells[i].y1 - y0 + 1; char b[8];
+        if (g_pctl) { padcap(&g_keysheet[y0 * KS * 128 * KS + x0 * KS], 128 * KS, w * KS, h * KS, pad_of_kb(g_cells[i].kb)); continue; }   /* the controller plays: its buttons */
         keycap(&g_keysheet[y0 * KS * 128 * KS + x0 * KS], 128 * KS, w * KS, h * KS, key_cap(g_cells[i].kb == 6 ? 0x1B : g_kbv[g_cells[i].kb == 7 ? 21 : g_cells[i].kb], b)); } }   /* B (Back) shows Esc: Esc is Back in the menus (input.c) */
 
 /* the second, bigger button sheet (256x512, content hash 0x255B36DC): the HUD messages ("Y switch to ...") take their icons from it.
@@ -320,7 +342,28 @@ static void keysheet2_build(const u32 *src) {
     for (u32 i = 0; i < sizeof g_cells2 / sizeof g_cells2[0]; i++) {
         u32 x0 = g_cells2[i].x0, y0 = g_cells2[i].y0, w = g_cells2[i].x1 - x0 + 1, h = g_cells2[i].y1 - y0 + 1; char b[8]; u32 k = g_cells2[i].kb;
         for (u32 y = 0; y < h * KS2; y++) for (u32 x = 0; x < w * KS2; x++) g_keysheet2[(y0 * KS2 + y) * 256 * KS2 + x0 * KS2 + x] = 0;   /* the icon cleared */
+        if (g_pctl) { padcap(&g_keysheet2[y0 * KS2 * 256 * KS2 + x0 * KS2], 256 * KS2, w * KS2, h * KS2, pad_of_kb(k)); continue; }
         keycap(&g_keysheet2[y0 * KS2 * 256 * KS2 + x0 * KS2], 256 * KS2, w * KS2, h * KS2, key_cap(k == 6 ? 0x1B : g_kbv[k == 7 ? 21 : k], b)); } }
+/* Dec 8 (user: "the new R prompt looks much better than the other text"): the game's three font sheets (256x512: menu font, the two-size
+   font, the title font; hashes from texdump\) are rebuilt at 4x when they load: Catmull-Rom upscaling (separable), then every channel's
+   edge steepened x3 around the middle, so the letters keep smooth, sharp outlines when drawn large. Mipmaps on. nofontsharp.txt = off. */
+#define FS 4
+static u32 g_fontbig[256 * FS * 512 * FS]; static s32 g_fonttmp[512 * 256 * FS * 4];
+static int is_font_sheet(u32 h) { return h == 0x4FA6C9A6u || h == 0xE9CD59C5u || h == 0xF16D0ACDu; }
+static void font_build(const u32 *src) {
+    s32 wt[FS][4]; s32 off[FS];
+    for (int p = 0; p < FS; p++) { f32 sx = ((f32)p + 0.5f) / FS - 0.5f; s32 i = sx < 0 ? -1 : 0; f32 t = sx - (f32)i; off[p] = i;
+        f32 t2 = t * t, t3 = t2 * t, w[4] = {(-t3 + 2 * t2 - t) * 0.5f, (3 * t3 - 5 * t2 + 2) * 0.5f, (-3 * t3 + 4 * t2 + t) * 0.5f, (t3 - t2) * 0.5f};
+        for (int k = 0; k < 4; k++) wt[p][k] = (s32)(w[k] * 1024.0f + (w[k] < 0 ? -0.5f : 0.5f)); }
+    const u32 W = 256, H = 512, BW = W * FS;
+    for (u32 y = 0; y < H; y++) for (u32 x = 0; x < BW; x++) { u32 p = x % FS; s32 base = (s32)(x / FS) + off[p] - 1;   /* horizontal: x 1024 */
+        for (int c = 0; c < 4; c++) { s32 a = 0; for (int k = 0; k < 4; k++) { s32 xx = base + k; if (xx < 0) xx = 0; if (xx >= (s32)W) xx = W - 1; a += wt[p][k] * (s32)((src[y * W + xx] >> (c * 8)) & 255); }
+            g_fonttmp[(y * BW + x) * 4 + c] = a; } }   /* value x 1024 */
+    for (u32 y = 0; y < H * FS; y++) { u32 p = y % FS; s32 base = (s32)(y / FS) + off[p] - 1;   /* vertical: y 2048, then the steeper edge */
+        for (u32 x = 0; x < BW; x++) { u32 o = 0;
+            for (int c = 0; c < 4; c++) { s32 a = 0; for (int k = 0; k < 4; k++) { s32 yy = base + k; if (yy < 0) yy = 0; if (yy >= (s32)H) yy = H - 1; a += (wt[p][k] * (g_fonttmp[(yy * BW + x) * 4 + c] >> 4)) >> 6; }
+                s32 v = a >> 10; v = (v - 128) * 3 + 128; if (v < 0) v = 0; if (v > 255) v = 255; o |= (u32)v << (c * 8); }
+            g_fontbig[y * BW + x] = o; } } }
 static GLuint tex_get(TI *t) {
     TCACHE *e = 0, *free_ = 0, *old = &g_tc[0]; ab_poll(); kb_poll();
     for (u32 i = 0; i < NTC; i++) {
@@ -354,6 +397,10 @@ static GLuint tex_get(TI *t) {
         e->mips = !t->linear && ((t->fmt >> 16) & 0xF) > 1; if (e->mips) glGenerateMipmap(0x0DE1); g_last_mips = e->mips;
         glTexParameterf(0x0DE1, 0x8501 /* TEXTURE_LOD_BIAS */, -1.0f);   /* drawn small: read from the sharper levels (the key caps' letters) */
         return e->tex; }
+    { static u32 on = 2, tl; u32 now = GetTickCount(); if (on == 2 || now - tl > 1000) { tl = now; on = GetFileAttributesA("nofontsharp.txt") == 0xFFFFFFFF; }
+      if (on && t->w == 256 && t->h == 512 && is_font_sheet(h)) {
+        font_build(g_tbuf); glTexImage2D(0x0DE1, 0, 0x8058, 256 * FS, 512 * FS, 0, 0x80E1, 0x1401, g_fontbig);
+        e->mips = 1; glGenerateMipmap(0x0DE1); g_last_mips = 1; return e->tex; } }
     glTexImage2D(0x0DE1, 0, 0x8058 /* RGBA8 */, t->w, t->h, 0, 0x80E1 /* BGRA */, 0x1401, g_tbuf);
     /* mipmaps (Milestone 80): generated on the GPU when the Xbox texture has more than one level */
     e->mips = !t->linear && ((t->fmt >> 16) & 0xF) > 1;
@@ -541,16 +588,17 @@ static const char *g_fs =
 "  if (u_atest.x >= 0) { int a8 = int(ga * 255.0 + 0.5), r = u_atest.y; int f = u_atest.x; bool ok = f == 7 || (f == 1 && a8 < r) || (f == 2 && a8 == r) || (f == 3 && a8 <= r) || (f == 4 && a8 > r) || (f == 5 && a8 != r) || (f == 6 && a8 >= r); if (!ok) discard; }\n"
 "  o_col = vec4(rgb, ga);\n"
 "}\n";
+static int g_v2b;   /* see va2_leave */
 static GLuint g_prog, g_vbo, g_vao; static GLuint g_ubo; static u32 g_vsh_built;   /* g_vsh_built: vertex programs linked (hitch log) */   /* g_ubo: the constants block (Nov 23), see g_vc */
 static GLint u_vp, u_tmode, u_tscale, u_nst, u_muxmsb, u_crg, u_crep, u_cmap, u_arg, u_aal, u_amap, u_cdst, u_adst, u_op, u_f0, u_f1, u_fog, u_fa, u_fb, u_frep, u_finv, u_atest, u_c, u_fogp, u_fogon, u_shadow, u_zscale, u_sbias, u_hud, u_pr, u_pon;
 /* one linked program: its uniform locations (copied into the globals above when it is used) */
-typedef struct { u32 key, used, cgen, ustate; GLuint id; GLint loc[31]; f32 hud[2]; f32 vp[4]; u32 ptouch; GLuint vs; } PROG;   /* ustate: hash of the state its uniforms were set for */   /* cgen: the constants generation it last got */   /* hud: the u_hud it holds */
+typedef struct { u32 key, used, cgen, ustate, cok; GLuint id; GLint loc[31]; f32 hud[2]; f32 vp[4]; u32 ptouch; GLuint vs; } PROG;   /* ustate: hash of the state its uniforms were set for */   /* cgen: the constants generation it last got */   /* hud: the u_hud it holds */
 #define ULIST(X) X(u_vp) X(u_tmode) X(u_tscale) X(u_nst) X(u_muxmsb) X(u_crg) X(u_crep) X(u_cmap) X(u_arg) X(u_aal) X(u_amap) X(u_cdst) X(u_adst) X(u_op) X(u_f0) X(u_f1) X(u_fog) X(u_fa) X(u_fb) X(u_frep) X(u_finv) X(u_atest) X(u_c) X(u_fogp) X(u_fogon) X(u_shadow) X(u_zscale) X(u_sbias) X(u_hud) X(u_pr) X(u_pon)
 /* Milestone 96: the 2D HUD in a widescreen window. Screen-space vertices (w == 1) are squeezed horizontally by u_hud.x (= 4:3 / window
    aspect) about the x u_hud.y: 0, 320 or 640 by the screen third the draw's centre is in, so each piece keeps its shape and its side of
    the screen, and the pieces of one element (the radar and its dots) stay together. 3D vertices are never touched. nohudfix.txt = off. */
 static f32 g_hud_k = 1.0f;
-static void prog_locs(PROG *p) { u32 i = 0;
+static void prog_locs(PROG *p) { u32 i = 0; p->cgen = 0; p->cok = 0; p->ustate = 0;   /* Dec 14: a reused slot is a new program (no constants yet) */
     #define GETL(n) p->loc[i++] = glGetUniformLocation(p->id, #n);
     ULIST(GETL)
     if (g_ubo) { GLuint bi = glGetUniformBlockIndex_(p->id, "CB"); if (bi != 0xFFFFFFFFu) glUniformBlockBinding_(p->id, bi, 0); }   /* constants block (Nov 23) */
@@ -626,10 +674,10 @@ static void dep_color(DEP *d) {
     glTexParameteri(0x0DE1, 0x2801, 0x2600); glTexParameteri(0x0DE1, 0x2800, 0x2600);
     if (g_cvprog_d && g_ab != 5) {   /* pass 1: depth -> RGB (abtest.txt 5 = RGB 0 as before) */
         glTexParameteri(0x0DE1, 0x90EA, 0x1902 /* DEPTH_COMPONENT */); glColorMask(1, 1, 1, 0);
-        glUseProgram(g_cvprog_d); glUniform1i(g_cv_dt, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); }
+        glUseProgram(g_cvprog_d); glUniform1i(g_cv_dt, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_v2b = 0; }
     else { glColorMask(1, 1, 1, 1); glClearColor(0, 0, 0, 0); glClear(0x4000); }
     glTexParameteri(0x0DE1, 0x90EA, 0x1901 /* STENCIL_INDEX */); glColorMask(0, 0, 0, 1);   /* pass 2: stencil -> A */
-    glUseProgram(g_cvprog); glUniform1i(g_cv_st, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao);
+    glUseProgram(g_cvprog); glUniform1i(g_cv_st, 12); glBindVertexArray(g_cvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_v2b = 0;
     glColorMask(1, 1, 1, 1);
     glTexParameteri(0x0DE1, 0x90EA, 0x1902 /* DEPTH_COMPONENT */); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2800, 0x2601);
     g_curp = 0; g_hs_surf = g_hs_rast = 0; g_r->pad[48]++;
@@ -954,7 +1002,12 @@ static int apply_state(PROG *P) {
 }
 
 /* ---- vertex programs on the GPU (Milestone 81): NV2A microcode -> GLSL ---- */
-static u32 g_vprog[136][4], g_vstart, g_vdirty = 1, g_vcgen = 1; static f32 g_vc[192][4];   /* g_vcgen: bumped when constants change */
+static u32 g_vprog[136][4], g_vstart, g_vdirty = 1, g_vcgen = 1; static f32 g_vc[192][4];
+/* Dec 14 (user: "bad frames"): the busy jungle sent all 192 constants (3 KB) with almost every draw, ~190 MB/s through glUniform4fv, while each
+   change is ~350 bytes. g_cl remembers the range of the last 64 changes; a program that is a few changes behind gets only their union.
+   olddraw.txt (read every second) = the full upload, and the immediate draws' per-draw attribute pointers. */
+static struct { u32 gen; u8 lo, hi; } g_cl[64];
+static int olddraw(void) { static u32 tl, on; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; on = GetFileAttributesA("olddraw.txt") != 0xFFFFFFFF; } return on; }   /* g_vcgen: bumped when constants change */
 /* constants block (Nov 23): every vertex program re-uploaded all 192 constants (3 KB) whenever any changed - ~80,000 times a second in a
    busy mission. Now all programs read one uniform buffer (binding 0) and only the changed slots are written to it before a draw.
    Opt-in: g_ubo is set only if constbuffer.txt exists at start (it caused stalls, see the init) and the driver accepts the block. */
@@ -975,6 +1028,13 @@ static u32 cr_put(const void *src) {   /* copies 3 KB of constants into the ring
 static u32 g_cd_lo = 0, g_cd_hi = 192;   /* changed slots not yet in the buffer */
 static void ubo_sync(void) { if (g_cr_map) { if (g_cbgen != g_vcgen) { cr_put(g_vc); g_cbgen = g_vcgen; } return; } if (g_cd_hi > g_cd_lo) { glBindBuffer(0x8A11, g_ubo); glBufferSubData_(0x8A11, g_cd_lo * 16, (g_cd_hi - g_cd_lo) * 16, &g_vc[g_cd_lo][0]); g_cd_lo = 192; g_cd_hi = 0; } }
 static GLuint g_fsobj, g_vao2, g_vbo2, g_ibo;
+/* Dec 16: indexed draws set all 16 attributes (~35 GL calls) every time; the driver's own thread was the limit at 3,000 draws a frame. Now only
+   what differs from the last indexed draw is set. g_va2 = what g_vao2 holds, g_va2s: 0 unknown, 1 array, 2 constant; g_v2b: g_vao2 is the bound
+   one (gl_pump goes back to g_vao before other commands); g_v2ibo: its index buffer. oldattribs.txt (read every second) = set everything. */
+typedef struct { GLuint buf, type; GLint size, norm, stride; u32 off; f32 c[4]; } VA2;
+static VA2 g_va2[16]; static u8 g_va2s[16]; static GLuint g_v2ibo;
+static void va2_forget(void) { for (u32 i = 0; i < 16; i++) g_va2s[i] = 0; g_v2ibo = 0; }
+static void va2_leave(void) { if (g_v2b) { g_v2b = 0; glBindVertexArray(g_vao); } }
 static char g_src[65536]; static u32 g_srcn;
 static void ap(const char *s) { while (*s && g_srcn < sizeof g_src - 1) g_src[g_srcn++] = *s++; g_src[g_srcn] = 0; }
 static void apd(u32 v) { char b[12]; int i = 11; b[i] = 0; do { b[--i] = '0' + v % 10; v /= 10; } while (v); ap(b + i); }
@@ -1076,20 +1136,27 @@ static void fetch(u32 i, u32 idx, f32 *c) {
     }
 }
 static long long g_pr_t[28], g_pmk; static u32 g_pr_n[28], g_pr_w[28];
-/* GPU time per command type (perf panel on): every 8th command of a type is wrapped in a GL_TIME_ELAPSED query; results are
-   collected later (never waited for) and scaled by 8. */
+/* GPU time per command type (perf panel on): every 64th command of a type is wrapped in a GL_TIME_ELAPSED query; results are
+   collected later (never waited for) and scaled by 64. */
 #define GQN 256
 static GLuint g_gq[GQN]; static u8 g_gq_type[GQN]; static u32 g_gq_head, g_gq_tail, g_gq_cnt[16]; static unsigned long long g_gpu_ns[16];
-#define PMS { QueryPerformanceCounter(&g_pmk); }
-#define PM(slot) { long long t_; QueryPerformanceCounter(&t_); g_pr_t[slot] += t_ - g_pmk; g_pr_n[slot]++; g_pmk = t_; }
-#define PT0 long long pt0_; QueryPerformanceCounter(&pt0_);
-#define PT1(slot) { long long pt1_; QueryPerformanceCounter(&pt1_); g_pr_t[slot] += pt1_ - pt0_; g_pr_n[slot]++; }
+/* Dec 16: these clock reads (about 25 per draw) and the GPU timers below cost ~9% of the viewer's time in busy scenes: the detailed slots are
+   measured only in every 8th frame (g_prof, set after a flip) and scaled by 8 in prof_report. */
+static int g_prof;
+#define PMS { if (g_prof) QueryPerformanceCounter(&g_pmk); }
+#define PM(slot) { if (g_prof) { long long t_; QueryPerformanceCounter(&t_); g_pr_t[slot] += (t_ - g_pmk) * 8; g_pr_n[slot] += 8; g_pmk = t_; } }
+#define PT0 long long pt0_ = 0; if (g_prof) QueryPerformanceCounter(&pt0_);
+#define PT1(slot) { if (g_prof) { long long pt1_; QueryPerformanceCounter(&pt1_); g_pr_t[slot] += (pt1_ - pt0_) * 8; g_pr_n[slot] += 8; } }
 static f32 *g_stage; static u32 *g_idxb;
 /* vertex data cache (Milestone 81): one GL buffer per Xbox memory range, re-uploaded only when its contents change
    (fingerprint: 128 sampled words and both ends) */
 typedef struct { u32 lo, hi, hash, used, checked, stable; GLuint buf; } VCACHE;
 static u32 g_draw_seq;   /* bumped at every flip: a range is re-hashed once per game frame */
-#define NVC 1024
+#define NVC 4096   /* Dec 16: was 1024, searched from the start at every draw */
+#define VHN 4096
+static u16 g_vhead[VHN], g_vnext[NVC], g_nhead[VHN], g_nnext[NVC]; static u32 g_vcount, g_ncount;   /* chains of entry + 1 */
+static u32 vhx(u32 a, u32 b) { u32 h = (a * 2654435761u) ^ (b * 2246822519u); return (h ^ (h >> 15)) % VHN; }
+static void vunlink(u16 *head, u16 *next, u32 k) { for (u16 *p = head; *p; p = &next[*p - 1]) if (*p == k + 1) { *p = next[k]; return; } }
 static VCACHE g_vcache[NVC];
 static int g_hashall;   /* hashall.txt (at start): check every range every frame, as before */
 static u32 vhash_old(u32 lo, u32 hi);
@@ -1111,41 +1178,53 @@ static u32 vhash_old(u32 lo, u32 hi) {   /* Milestone 87: the whole range (a 128
    (~43 fps). Now each kind writes into one 8 MB buffer at a moving offset and the buffer is only renewed (orphaned) when full.
    oldupload.txt (read every second) = the old per-draw glBufferData. */
 #define SRING_SZ (8u << 20)
-typedef struct { GLuint buf; u32 off; } SRING;
+/* Dec 16: with GL 4.4 the rings are persistently mapped: the data is copied straight into them (glBufferSubData cost ~9% of the viewer's time at
+   2,700 draws a frame). 3 segments of 8 MB; a segment is written again only after the fence set behind its last draw has passed.
+   noringmap.txt (at start) = glBufferSubData. */
+typedef struct { GLuint buf; u32 off; u8 *map; u32 seg; void *fence[3]; } SRING;
 static SRING g_sr_idx, g_sr_imm;
 static int sring_on(void) { static u32 tl, old; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; old = GetFileAttributesA("oldupload.txt") != 0xFFFFFFFF; } return !old && glBufferSubData_; }
-static u32 sring_put(SRING *r, GLenum target, u32 size, const void *data) {   /* the buffer is left bound to target; returns the offset */
-    if (!r->buf) { glGenBuffers(1, &r->buf); glBindBuffer(target, r->buf); glBufferData(target, SRING_SZ, 0, 0x88E0); r->off = 0; }
-    else glBindBuffer(target, r->buf);
+static u32 sring_put(SRING *r, GLenum target, u32 size, const void *data) {   /* returns the offset; the buffer is bound to target only without the mapping */
+    if (!r->buf) { glGenBuffers(1, &r->buf); glBindBuffer(target, r->buf); r->off = 0;
+        if (glBufferStorage_ && glMapBufferRange_ && glFenceSync_ && glClientWaitSync_ && glDeleteSync_ && GetFileAttributesA("noringmap.txt") == 0xFFFFFFFF) {
+            glBufferStorage_(target, SRING_SZ * 3, 0, 0x2 | 0x40 | 0x80 /* WRITE | PERSISTENT | COHERENT */); r->map = glMapBufferRange_(target, 0, SRING_SZ * 3, 0x2 | 0x40 | 0x80);
+            if (!r->map) { glDeleteBuffers(1, &r->buf); glGenBuffers(1, &r->buf); glBindBuffer(target, r->buf); } }
+        if (!r->map) glBufferData(target, SRING_SZ, 0, 0x88E0); }
+    else if (!r->map) glBindBuffer(target, r->buf);
     u32 o = (r->off + 63) & ~63u;
+    if (r->map) {
+        if (o + size > (r->seg + 1) * SRING_SZ) { if (r->fence[r->seg]) glDeleteSync_(r->fence[r->seg]); r->fence[r->seg] = glFenceSync_(0x9117, 0); r->seg = (r->seg + 1) % 3; o = r->seg * SRING_SZ;
+            if (r->fence[r->seg]) { glClientWaitSync_(r->fence[r->seg], 1 /* FLUSH */, 1000000000ull); glDeleteSync_(r->fence[r->seg]); r->fence[r->seg] = 0; } }
+        cpy(r->map + o, data, size); r->off = o + size; return o; }
     if (o + size > SRING_SZ) { glBufferData(target, SRING_SZ, 0, 0x88E0); o = 0; }   /* full: fresh storage; the GPU keeps reading the old */
     glBufferSubData_(target, o, size, data); r->off = o + size; return o; }
 static GLuint vbuf_get(u32 lo, u32 hi) {
-    VCACHE *e = 0, *old = &g_vcache[0];
-    for (u32 i = 0; i < NVC; i++) { VCACHE *c = &g_vcache[i]; if (c->buf && c->lo == lo && c->hi == hi) { e = c; break; } if (!c->buf) { if (!old->buf || 1) { old = c; break; } } if (c->used < old->used) old = c; }
+    VCACHE *e = 0; u32 hb = vhx(lo, hi);
+    for (u32 k = g_vhead[hb]; k; k = g_vnext[k - 1]) { VCACHE *c = &g_vcache[k - 1]; if (c->lo == lo && c->hi == hi) { e = c; break; } }
     if (e && e->used == g_frame && e->checked == g_draw_seq) return e->buf;   /* already checked since the last game flip */
     /* performance: data unchanged for 30 checks is checked every 8th frame (staggered by address); a change brings it back to every frame */
     if (e && e->stable >= 30 && ((g_draw_seq + (lo >> 8)) & 7) && !g_hashall) { e->used = g_frame; e->checked = g_draw_seq; return e->buf; }
     u32 h = vhash(lo, hi);
     if (e && e->hash == h) { e->used = g_frame; e->checked = g_draw_seq; if (e->stable < 1000) e->stable++; return e->buf; }
-    if (!e) { e = old; if (!e->buf) glGenBuffers(1, &e->buf); e->lo = lo; e->hi = hi; }
+    if (!e) { u32 k = 0; if (g_vcount < NVC) k = g_vcount++; else { for (u32 i = 1; i < NVC; i++) if (g_vcache[i].used < g_vcache[k].used) k = i; vunlink(&g_vhead[vhx(g_vcache[k].lo, g_vcache[k].hi)], g_vnext, k); }
+        e = &g_vcache[k]; if (!e->buf) glGenBuffers(1, &e->buf); e->lo = lo; e->hi = hi; g_vnext[k] = g_vhead[hb]; g_vhead[hb] = (u16)(k + 1); }
     e->hash = h; e->used = g_frame; e->checked = g_draw_seq; e->stable = 0;
     glBindBuffer(0x8892, e->buf); glBufferData(0x8892, hi - lo, PHYS(lo), 0x88E4 /* STATIC_DRAW */);
     return e->buf;
 }
 static void fetch(u32 i, u32 idx, f32 *c);
 typedef struct { u32 src, end, stride, nv, hash, used, checked, stable; GLuint buf; } NCACHE;
-#define NCC 512
+#define NCC 4096   /* Dec 16: was 512; a view with more meshes than that threw out and unpacked normals again at every draw */
 static NCACHE g_ncache[NCC];
 static GLuint cmp_get(u32 attr, u32 src, u32 end, u32 stride, u32 nv, u32 mn) {
-    NCACHE *e = 0, *old = &g_ncache[0];
-    for (u32 k = 0; k < NCC; k++) { NCACHE *c = &g_ncache[k]; if (c->buf && c->src == src && c->end == end && c->stride == stride && c->nv == nv) { e = c; break; }
-        if (!c->buf) { old = c; break; } if (c->used < old->used) old = c; }
+    NCACHE *e = 0; u32 hb = vhx(src, end ^ nv);
+    for (u32 k = g_nhead[hb]; k; k = g_nnext[k - 1]) { NCACHE *c = &g_ncache[k - 1]; if (c->src == src && c->end == end && c->stride == stride && c->nv == nv) { e = c; break; } }
     if (e && e->used == g_frame && e->checked == g_draw_seq) return e->buf;
     if (e && e->stable >= 30 && ((g_draw_seq + (src >> 8)) & 7) && !g_hashall) { e->used = g_frame; e->checked = g_draw_seq; return e->buf; }
     u32 h = vhash(src & ~3u, (end + 3) & ~3u);
     if (e && e->hash == h) { e->used = g_frame; e->checked = g_draw_seq; if (e->stable < 1000) e->stable++; return e->buf; }
-    if (!e) { e = old; if (!e->buf) glGenBuffers(1, &e->buf); e->src = src; e->end = end; e->stride = stride; e->nv = nv; }
+    if (!e) { u32 k = 0; if (g_ncount < NCC) k = g_ncount++; else { for (u32 i = 1; i < NCC; i++) if (g_ncache[i].used < g_ncache[k].used) k = i; vunlink(&g_nhead[vhx(g_ncache[k].src, g_ncache[k].end ^ g_ncache[k].nv)], g_nnext, k); }
+        e = &g_ncache[k]; if (!e->buf) glGenBuffers(1, &e->buf); e->src = src; e->end = end; e->stride = stride; e->nv = nv; g_nnext[k] = g_nhead[hb]; g_nhead[hb] = (u16)(k + 1); }
     e->hash = h; e->used = g_frame; e->checked = g_draw_seq; e->stable = 0;
     f32 *t = g_stage; if (nv > 262144) nv = 262144; for (u32 v = 0; v < nv; v++) fetch(attr, mn + v, t + v * 4);
     glBindBuffer(0x8892, e->buf); glBufferData(0x8892, nv * 16, t, 0x88E4 /* STATIC_DRAW */);
@@ -1159,7 +1238,14 @@ static int vsh_setup(PROG **pp) {
     dbg_poll(); if (!g_state_ok || g_state_prog != p) { if (!apply_state(p)) return 0; g_state_ok = 1; g_state_prog = p; } dbg_apply();
     if (g_state_q) { p = g_state_q; if (g_curp != p) prog_use(p); }   /* the specialised program apply_state chose */
     if (g_ubo) ubo_sync();   /* constants block (Nov 23): only the changed slots, shared by every program */
-    else if (p->cgen != g_vcgen) { glUniform4fv(u_c, 192, &g_vc[0][0]); p->cgen = g_vcgen; }   /* only when they changed (Milestone 81) */
+    else if (p->cgen != g_vcgen) {   /* only when they changed (Milestone 81); only the changed slots (Dec 14) */
+        u32 lo = 192, hi = 0, d = g_vcgen - p->cgen;
+        if (!p->cok) {   /* the array's element locations must follow one another (GL 4.3 says so; checked once per program) */
+            p->cok = 1; if (u_c < 0) p->cok = 2; else for (u32 i = 1; i < 192; i += 7) { char nm[12] = "u_c["; u32 q = 4; if (i >= 100) nm[q++] = (char)('0' + i / 100); if (i >= 10) nm[q++] = (char)('0' + i / 10 % 10); nm[q++] = (char)('0' + i % 10); nm[q++] = ']'; nm[q] = 0;
+                GLint l = glGetUniformLocation(p->id, nm); if (l != -1 && l != u_c + (GLint)i) { p->cok = 2; break; } } }
+        if (p->cok == 1 && p->cgen && d < 64 && !olddraw()) for (u32 g = p->cgen + 1; g != g_vcgen + 1; g++) { if (g_cl[g & 63].gen != g) { lo = 0; hi = 192; break; } if (g_cl[g & 63].lo < lo) lo = g_cl[g & 63].lo; if (g_cl[g & 63].hi > hi) hi = g_cl[g & 63].hi; }
+        else { lo = 0; hi = 192; }
+        if (hi > lo) glUniform4fv(u_c + (GLint)lo, (GLsizei)(hi - lo), &g_vc[lo][0]); p->cgen = g_vcgen; }
     *pp = p; return 1;
 }
 static int g_zon, g_zrun;
@@ -1238,7 +1324,7 @@ static void razor_load(void) {
                 VirtualFree(tb, 0, 0x8000); }
             CloseHandle(tf); } } }
 static int razor_draw(u32 mode, u32 n, u32 nv, u32 mn, u32 mx, f32 *inl) {   /* 1 = handled (drawn or hidden) */
-    static u32 off = 2, tl, cur; if (off == 2) off = GetFileAttributesA("norazorback.txt") != 0xFFFFFFFF; if (off) return 0;
+    static u32 off = 2, tl, cur; if (off == 2) off = GetFileAttributesA("razorback.txt") == 0xFFFFFFFF; if (off) return 0;
     if (n == 28 && nv == 12) return 1;   /* the MK-ASLT's small part */
     if (!(n == 954 && nv == 399)) return 0;
     { u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; u32 fl = 1; HANDLE f = CreateFileA("razorflip.txt", 0x80000000, 1, 0, 3, 0x80, 0);
@@ -1263,7 +1349,7 @@ static int razor_draw(u32 mode, u32 n, u32 nv, u32 mn, u32 mx, f32 *inl) {   /* 
     else glVertexAttrib4fv(9, uv);
     glDrawArrays(4 /* TRIANGLES */, 0, g_rz_n);
     if (tx) { glBindTexture(0x0DE1, (GLuint)was); glDisableVertexAttribArray(9); }
-    glBindVertexArray(g_vao); g_r->draws++; return 1; }
+    glBindVertexArray(g_vao); g_v2b = 0; va2_forget(); g_r->draws++; return 1; }
 /* ---- Milestone 102: the camera-collision probe ----
    The loader (input.c cam_probe_send) puts a matrix in RING pad[64..79] each frame: a small view (16x16, 10 degrees) from the
    player's pivot toward where the camera wants to be. Every solid 3D draw on the 640x480 screen (depth test and depth writes on,
@@ -1495,7 +1581,7 @@ static void do_draw_idx(u32 mode, u32 n, u32 mn, u32 mx, f32 *inl, u32 *idx) {
                     for (int z = 0; z < 11; z++) { u32 vv = vals[z]; char d[12]; int zz = 0; do d[zz++] = (char)(0x30 + vv % 10); while (vv /= 10); while (zz) tx[q++] = d[--zz]; tx[q++] = 0x20; } tx[q++] = 0x0D; tx[q++] = 0x0A;
                     HANDLE fh = CreateFileA("hud_log.txt", 0x04, 1, 0, 4, 0x80, 0); if (fh != (HANDLE)-1) { DWORD w; WriteFile(fh, tx, q, &w, 0); CloseHandle(fh); } } } } }
     PM(16)
-    glBindVertexArray(g_vao2); glBindBuffer(0x8892, g_vbo2);
+    if (!g_v2b) { glBindVertexArray(g_vao2); g_v2b = 1; }
     /* attributes with arrays (Milestone 81): the raw Xbox bytes are uploaded and OpenGL reads the formats itself;
        ranges that overlap or lie close together (interleaved buffers) are uploaded once. CMP normals are converted. */
     u32 lo[16], hi[16], grp[16], ng = 0, glo[16], ghi[16], gpos[16], tot = 0, cmpbase = 0;
@@ -1522,28 +1608,34 @@ static void do_draw_idx(u32 mode, u32 n, u32 mn, u32 mx, f32 *inl, u32 *idx) {
             if (cpos + nv * 16 > 16 * 262144 * 16) break; lo[i] = cpos; cbuf[i] = g_vbo2; for (u32 v = 0; v < nv; v++) fetch(i, mn + v, (f32 *)(st + cpos + v * 16)); cpos += nv * 16; ncmp++; } }
     if (cpos) { glBindBuffer(0x8892, g_vbo2); glBufferData(0x8892, cpos, st, 0x88E0); }
     PM(17)
+    GLuint abuf = 0xFFFFFFFF; static u32 all, tla; { u32 now = GetTickCount(); if (now - tla > 1000) { tla = now; all = GetFileAttributesA("oldattribs.txt") != 0xFFFFFFFF; } }
     for (u32 i = 0; i < 16; i++) {
         u32 f = K(0x1760 + i * 4), type = f & 0xF, size = (f >> 4) & 0xF, stride = (f >> 8) & 0xFF;
-        if (size && type == 6) { glBindBuffer(0x8892, cbuf[i]); glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 16, (void *)lo[i]); continue; }
-        if (!size || grp[i] == 0xFFFFFFFF) { glDisableVertexAttribArray(i); glVertexAttrib4fv(i, inl + i * 4); continue; }
-        glBindBuffer(0x8892, gbuf[grp[i]]);
-        void *o = (void *)(lo[i] - glo[grp[i]]);
-        glEnableVertexAttribArray(i);
-        switch (type) {
-        case 0: if (size == 4) glVertexAttribPointer(i, 0x80E1 /* GL_BGRA */, 0x1401, 1, stride, o); else glVertexAttribPointer(i, size, 0x1401, 1, stride, o); break;
-        case 4: glVertexAttribPointer(i, size, 0x1401, 1, stride, o); break;
-        case 1: glVertexAttribPointer(i, size, 0x1402 /* SHORT */, 1, stride, o); break;
-        case 5: glVertexAttribPointer(i, size, 0x1402, 0, stride, o); break;
-        case 2: glVertexAttribPointer(i, size, 0x1406, 0, stride, o); break;
-        default: glDisableVertexAttribArray(i); glVertexAttrib4fv(i, inl + i * 4); break;
-        }
+        GLuint b = 0, gt = 0x1406; GLint sz = (GLint)size, nrm = 0, str = (GLint)stride; u32 off = 0; VA2 *c = &g_va2[i];
+        if (size && type == 6) { b = cbuf[i]; sz = 4; str = 16; off = lo[i]; }
+        else if (size && grp[i] != 0xFFFFFFFF) { b = gbuf[grp[i]]; off = lo[i] - glo[grp[i]];
+            switch (type) {
+            case 0: gt = 0x1401; nrm = 1; if (size == 4) sz = 0x80E1 /* GL_BGRA */; break;
+            case 4: gt = 0x1401; nrm = 1; break;
+            case 1: gt = 0x1402 /* SHORT */; nrm = 1; break;
+            case 5: gt = 0x1402; break;
+            case 2: break;
+            default: b = 0; break; } }
+        if (!b) { const u32 *x = inl ? (const u32 *)(inl + i * 4) : 0, *y = (const u32 *)c->c;
+            if (g_va2s[i] == 2 && !all && x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3]) continue;
+            if (g_va2s[i] != 2 || all) glDisableVertexAttribArray(i);
+            glVertexAttrib4fv(i, inl + i * 4); for (int k = 0; k < 4; k++) c->c[k] = inl[i * 4 + k]; g_va2s[i] = 2; continue; }
+        if (g_va2s[i] == 1 && !all && c->buf == b && c->off == off && c->stride == str && c->size == sz && c->type == gt && c->norm == nrm) continue;
+        if (abuf != b) { glBindBuffer(0x8892, b); abuf = b; }
+        if (g_va2s[i] != 1 || all) glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i, sz, gt, nrm, str, (void *)off); g_va2s[i] = 1; c->buf = b; c->off = off; c->stride = str; c->size = sz; c->type = gt; c->norm = nrm;
     }    PM(18) { PT0 for (u32 k = 0; k < n; k++) g_idxb[k] = idx[k] - mn;
     u32 ioff = 0;
-    if (n * 4 <= SRING_SZ && sring_on()) ioff = sring_put(&g_sr_idx, 0x8893, n * 4, g_idxb);
-    else { glBindBuffer(0x8893, g_ibo); glBufferData(0x8893, n * 4, g_idxb, 0x88E0); }
+    if (n * 4 <= SRING_SZ && sring_on()) { ioff = sring_put(&g_sr_idx, 0x8893, n * 4, g_idxb); if (g_v2ibo != g_sr_idx.buf) { g_v2ibo = g_sr_idx.buf; glBindBuffer(0x8893, g_v2ibo); } }
+    else { g_v2ibo = 0; glBindBuffer(0x8893, g_ibo); glBufferData(0x8893, n * 4, g_idxb, 0x88E0); }
     glDrawElements(mode - 1, n, 0x1405 /* UNSIGNED_INT */, (void *)ioff); PT1(14) }
     { PT0 probe_attrs(lo, glo, grp, gbuf, inl); probe_draw(1, mode, n, 0); PT1(15) }   /* Milestone 102 */
-    PMS glBindVertexArray(g_vao); g_r->draws++; PM(23)
+    PMS g_r->draws++; PM(23)
 }
 static void hud_move(f32 *v, u32 n, u32 stride, u32 mode);
 static u32 g_hud_corner;   /* set by hud_move: this draw is the radar or the health bar */
@@ -1620,7 +1712,7 @@ void gl_menu_keys(u8 *keys) {   /* called by bfview.exe's loop: sets the private
        menu turns busy (it took it) or 60 ms; the next one goes as soon as it is ready again. Where the selection is going is kept
        here (g_mm.exp), so a step does not wait for the highlight's fade to show; the screen corrects it whenever it is steady. */
     static s32 exp = -1; static u32 seen_busy;
-    { int gl_ms_open(void); if (gl_ms_open()) { keys[0x88] = keys[0x89] = keys[0x8A] = keys[0x8B] = 0; g_mm.pend_a = g_mm.pend_b = g_mm.hover = 0; g_mm.pressing = 0; exp = -1; return; } }   /* Dec 2: the sensitivity screen has its own mouse (gl_ms_mouse) */
+    { int gl_ms_open(void), gl_gt_open(void); if (gl_gt_open()) { keys[0x88] = keys[0x89] = keys[0x8A] = keys[0x8B] = 0; g_mm.pend_a = g_mm.pend_b = g_mm.hover = 0; g_mm.pressing = 0; exp = -1; return; } if (gl_ms_open()) { keys[0x88] = keys[0x89] = keys[0x8A] = keys[0x8B] = 0; g_mm.pend_a = g_mm.pend_b = g_mm.hover = 0; g_mm.pressing = 0; exp = -1; return; } }   /* Dec 2: the sensitivity screen has its own mouse (gl_ms_mouse) */
     u32 now = GetTickCount(); keys[0x88] = keys[0x89] = keys[0x8A] = keys[0x8B] = 0; u32 st = g_r ? g_r->pad[57] : 0;
     if (g_mm.pressing) { if (st == 2) seen_busy = 1; if (now - g_mm.tp < 60 && !seen_busy) { keys[g_mm.key] = 1; return; } if (now - g_mm.tp < 30) { keys[g_mm.key] = 1; return; }
         g_mm.pressing = 0; g_mm.tr = now; g_mm.fr = g_mo_frame; return; }
@@ -1705,8 +1797,13 @@ static void do_draw_imm(u32 mode, u32 n, f32 *v) {
     if (g_skip_draw) return;
     hud_squeeze(v, n, 64);
     if (g_cur_fb) g_cur_fb->gpu_frame = GetTickCount();
-    glBindVertexArray(g_vao2); u32 voff = 0;
-    if (n * 256 <= SRING_SZ && sring_on()) voff = sring_put(&g_sr_imm, 0x8892, n * 256, v);   /* streaming ring (Nov 23) */
+    static GLuint vao_imm; static u32 imm_buf;   /* Dec 14: the ring with fixed attribute pointers; each draw starts on a 256-byte vertex (first = offset / 256) */
+    if (n * 256 + 256 <= SRING_SZ && sring_on() && !olddraw()) { g_sr_imm.off = (g_sr_imm.off + 255) & ~255u; u32 o = sring_put(&g_sr_imm, 0x8892, n * 256, v);
+        if (!vao_imm || imm_buf != g_sr_imm.buf) { if (!vao_imm) glGenVertexArrays(1, &vao_imm); imm_buf = g_sr_imm.buf; glBindVertexArray(vao_imm); glBindBuffer(0x8892, imm_buf);
+            for (u32 i = 0; i < 16; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 256, (void *)(i * 16)); } }
+        glBindVertexArray(vao_imm); glDrawArrays(mode - 1, o / 256, n); probe_draw(0, mode, n, v); glBindVertexArray(g_vao); g_r->draws++; return; }
+    glBindVertexArray(g_vao2); va2_forget(); u32 voff = 0;
+    if (n * 256 <= SRING_SZ && sring_on()) { voff = sring_put(&g_sr_imm, 0x8892, n * 256, v); glBindBuffer(0x8892, g_sr_imm.buf); }   /* streaming ring (Nov 23) */
     else { glBindBuffer(0x8892, g_vbo2); glBufferData(0x8892, n * 256, v, 0x88E0); }
     for (u32 i = 0; i < 16; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, 0x1406, 0, 256, (void *)(voff + i * 16)); }
     glDrawArrays(mode - 1, 0, n);
@@ -1782,7 +1879,7 @@ static void do_clear(u32 flags) {
 static void *g_dc; static void *g_wnd;
 static u32 g_last_save;
 /* F12 in the window (Milestone 87): the next presented picture is also saved as shotN.bmp */
-volatile int g_shot_req; static u32 g_shot_n;
+volatile int g_shot_req, g_win_shot; static u32 g_shot_n;
 static const char *g_save_name = "frame.bmp";
 static void save_frame(FB *f) {
     static u32 px[640 * 480]; static u8 h[54];
@@ -1842,6 +1939,7 @@ static void perf_render(const u32 *v) {   /* v: the numbers of this second (see 
         if (st == 0) { o = pf_str(t, "Online   off"); LINE(GR) }
         else if (st == 1) { o = pf_str(t, "Online   relay NOT connected"); LINE(R) }
         else if (st == 2) { o = pf_str(t, "Online   relay connected   ping "); o = pf_num(o, pg); o = pf_str(o, " ms"); LINE(pg > 200 ? R : pg > 100 ? Y : G) }
+        else if (pg) { o = pf_str(t, "Online   DIRECT to the other PC   ping "); o = pf_num(o, pg); o = pf_str(o, " ms"); LINE(pg > 200 ? R : pg > 100 ? Y : G) }   /* (relay helper hole punch, punch.h) */
         else { o = pf_str(t, "Online   direct (host / join)"); LINE(W) } }
     o = pf_str(t, "Network  sent "); o = pf_num(o, v[13]); o = pf_str(o, "/s   received "); o = pf_num(o, v[14]); o = pf_str(o, "/s   lost "); o = pf_num(o, v[15]); o = pf_str(o, "/s"); LINE(v[15] ? Y : W)
     o = pf_str(t, v[16] ? "Game numbers live" : "Game numbers not arriving (loader busy?)"); LINE(v[16] ? GR : Y)
@@ -1915,12 +2013,12 @@ static void perf_draw(s32 cw, s32 ch) {   /* the panel in the top-left corner (i
    described there). Here: three sliders painted into a picture at the window's own resolution (again only when something changed) and
    laid over the panel, and the mouse. Positions are in the 640x480 frame: panel (85, 60), rows 55 apart, the track from MS_X0 to MS_X1. */
 #define MS_BX 95.0f
-#define MS_BY 132.0f
+#define MS_BY 122.0f
 #define MS_BW 450.0f
-#define MS_BH 160.0f
+#define MS_BH 200.0f
 #define MS_X0 225.0f
 #define MS_X1 480.0f
-#define MS_ROW(i) (157.0f + 55.0f * (i))   /* the middle of row i */
+#define MS_ROW(i) (142.0f + 26.0f * (i) + ((i) > 2 ? 30.0f : 0.0f))   /* Dec 15: 0..2 the mouse, 3..5 the controller */    /* the middle of row i */
 int gl_paused(void) { u32 t = g_r ? g_r->pad[126] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }   /* the pause menu is up (input.c ms_screen) */
 int gl_ms_open(void) { u32 t = g_r ? g_r->pad[121] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }
 static void ms_send(u32 row, u32 val) { static u32 n; if (!n) n = g_r->pad[120] >> 16; n = (n + 1) & 0xFFFF; g_r->pad[120] = n << 16 | row << 8 | val; }
@@ -1928,7 +2026,7 @@ int gl_ms_mouse(u32 m, u32 wp, s32 cx, s32 cy) {   /* a mouse message while the 
     static int drag = -1; if (!gl_ms_open()) { drag = -1; return 0; }
     if (m != 0x0200 && m != 0x0201 && m != 0x0202 && m != 0x0204) return 0;
     if (g_scr[2] <= 0 || g_scr[3] <= 0) return 1; f32 x = (cx - g_scr[0]) * 640.0f / g_scr[2], y = (cy - (g_scr[5] - g_scr[1] - g_scr[3])) * 480.0f / g_scr[3]; int row = -1;
-    for (int i = 0; i < 3; i++) if (x >= MS_BX && x <= MS_BX + MS_BW && y >= MS_ROW(i) - 26 && y < MS_ROW(i) + 26) row = i;
+    for (int i = 0; i < 6; i++) if (x >= MS_BX && x <= MS_BX + MS_BW && y >= MS_ROW(i) - 13 && y < MS_ROW(i) + 13) row = i;
     if (m == 0x0202 || (m == 0x0200 && !(wp & 1))) drag = -1;
     if (m == 0x0204) { ms_send(255, 0); return 1; }                                           /* right click: back */
     if (m == 0x0201) { if (x >= 85 && x <= 225 && y >= 386 && y <= 418) { ms_send(255, 0); return 1; }   /* the Accept hint */
@@ -1939,6 +2037,75 @@ int gl_ms_mouse(u32 m, u32 wp, s32 cx, s32 cy) {   /* a mouse message while the 
 static f32 ms_sqrt(f32 v) { __asm__ volatile("sqrtss %0, %0" : "+x"(v)); return v; }
 static void ms_blend(f32 *d, f32 r, f32 g, f32 b, f32 a) {   /* straight-alpha "over" on one pixel (0..1) */
     if (a <= 0) return; if (a > 1) a = 1; f32 oa = a + d[3] * (1 - a); f32 k = d[3] * (1 - a); d[0] = (r * a + d[0] * k) / oa; d[1] = (g * a + d[1] * k) / oa; d[2] = (b * a + d[2] * k) / oa; d[3] = oa; }
+/* ---- the zoom hint (Dec 6, user): "Press <key> to zoom" when Flint gets a scoped gun (input.c zoom_hint: RING pad[112] = start tick | 1,
+   pad[113] = the key's virtual-key code). Shown 3.5 s at the lower middle, faded in and out; drawn with GDI at the window's resolution. */
+IMP u32 WINAPI MapVirtualKeyA(u32, u32); IMP int WINAPI GetKeyNameTextA(s32, char *, int);
+static void hint_draw(s32 cw, s32 ch) {
+    u32 t0 = g_r->pad[112]; if (!t0) return; u32 now = GetTickCount(); s32 age = (s32)(now - t0); if (age < 0 || age >= 3500) return;
+    static GLuint prog, tex; static GLint u_r, u_t, u_a; static u32 built_t; static s32 built_h, TW, TH; static void *dc, *bm, *font; static u32 *bits;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; uniform float a; in vec2 uv; out vec4 o;\nvoid main() { vec4 c = texture(t, uv); o = vec4(c.rgb, c.a * a); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog);
+        u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); u_a = glGetUniformLocation(prog, "a"); }
+    if (prog == 0xFFFFFFFF) return;
+    if (built_t != t0 || built_h != ch) { built_t = t0; built_h = ch;
+        char nm[40] = {0}; u32 vk = g_r->pad[113] & 0xFF;
+        const char *mn = vk == 1 ? "LEFT MOUSE" : vk == 2 ? "RIGHT MOUSE" : vk == 4 ? "MIDDLE MOUSE" : vk == 5 ? "MOUSE 4" : vk == 6 ? "MOUSE 5" : 0;
+        if (mn) { int i = 0; while (mn[i] && i < 39) { nm[i] = mn[i]; i++; } }
+        else { u32 sc = MapVirtualKeyA(vk, 0); s32 ext = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E ? 1 << 24 : 0;
+            if (!sc || GetKeyNameTextA((s32)(sc << 16) | ext, nm, 39) <= 0) { nm[0] = 'K'; nm[1] = 'E'; nm[2] = 'Y'; nm[3] = ' '; u32 v = vk, n = 4; char d[4]; int k = 0; do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 3); while (k) nm[n++] = d[--k]; nm[n] = 0; } }
+        for (int i = 0; nm[i]; i++) if (nm[i] >= 'a' && nm[i] <= 'z') nm[i] -= 32;
+        char txt[80]; int L = 0; const char *p1 = "Press ", *p2 = " to zoom"; for (int i = 0; p1[i]; i++) txt[L++] = p1[i]; for (int i = 0; nm[i] && L < 60; i++) txt[L++] = nm[i]; for (int i = 0; p2[i]; i++) txt[L++] = p2[i]; txt[L] = 0;
+        s32 fh = ch / 24; if (fh < 14) fh = 14;
+        if (!dc) dc = CreateCompatibleDC(0); if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED */, 0, "Arial"); SelectObject(dc, font);
+        s32 sz[2] = {0, 0}; GetTextExtentPoint32A(dc, txt, L, sz); TW = sz[0] + fh * 2; TH = sz[1] + fh;
+        if (bm) DeleteObject(bm); PF_BMIH bi = {sizeof bi, TW, -TH, 1, 32, 0, 0, 0, 0, 0, 0}; bits = 0; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (!bm || !bits) return;
+        SelectObject(dc, bm); for (s32 i = 0; i < TW * TH; i++) bits[i] = 0; SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF); TextOutA(dc, fh, fh / 2, txt, L);
+        for (s32 i = 0; i < TW * TH; i++) { u32 c = bits[i] & 0xFF; u32 v = 24 + (255 - 24) * c / 255, al = 150 + (255 - 150) * c / 255; bits[i] = al << 24 | v << 16 | v << 8 | v; }   /* white on a dark box */
+        if (!tex) { glGenTextures(1, &tex); glBindTexture(0x0DE1, tex); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F); }
+        glBindTexture(0x0DE1, tex); glTexImage2D(0x0DE1, 0, 0x8058, TW, TH, 0, 0x80E1 /* BGRA */, 0x1401, bits); }
+    if (!tex || TW <= 0) return;
+    f32 a = age < 200 ? age / 200.0f : age > 3000 ? (3500 - age) / 500.0f : 1.0f;
+    f32 x0 = (cw - TW) * 0.5f, x1 = x0 + TW, yc = TH * 0.5f + ch * 0.04f, y0 = yc - TH * 0.5f, y1 = y0 + TH;
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex); glUniform1i(u_t, 0); glUniform1f(u_a, a);
+    glUniform4f(u_r, x0 / cw * 2.0f - 1.0f, y0 / ch * 2.0f - 1.0f, x1 / cw * 2.0f - 1.0f, y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+/* ---- name tags (Dec 14, user: "add friendly gamer tags over their heads"): the other players' gamer tags over their heads online (input.c / netsync.h tags_send:
+   RING ui[160..]). Green with a dark outline, a little smaller and fainter far away; grey for a dead one. One picture per tag, remade when its name or the window changes. */
+static void tags_draw(s32 cw, s32 ch) {
+    u32 t0 = g_r->ui[160]; if (!t0 || (s32)(GetTickCount() - t0) > 250 || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 n = g_r->ui[161]; if (n > 7) n = 7; if (!n) return;
+    static GLuint prog, tex[7]; static GLint u_r, u_t, u_a; static u32 sig[7]; static s32 TW[7], TH[7]; static void *dc, *font; static s32 fh_was;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; uniform float a; in vec2 uv; out vec4 o;\nvoid main() { vec4 c = texture(t, uv); o = vec4(c.rgb, c.a * a); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog);
+        u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); u_a = glGetUniformLocation(prog, "a"); }
+    if (prog == 0xFFFFFFFF) return;
+    s32 fh = g_scr[3] / 34; if (fh < 13) fh = 13;
+    if (!dc) dc = CreateCompatibleDC(0); if (fh != fh_was) { fh_was = fh; if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED */, 0, "Arial"); for (int i = 0; i < 7; i++) sig[i] = 0; }
+    f32 sx = g_scr[2] / 640.0f, sy = g_scr[3] / 480.0f;
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glActiveTexture(0x84C0); glUniform1i(u_t, 0);
+    for (u32 i = 0; i < n; i++) { u32 *w = g_r->ui + 164 + i * 8; char txt[17]; int L = 0; for (int k = 0; k < 16; k++) { char c = (char)(w[4 + k / 4] >> (k % 4 * 8)); if (!c) break; txt[L++] = c; } txt[L] = 0; if (!L) continue;
+        u32 dead = w[2] & 1, s = 2166136261u; for (int k = 0; k < L; k++) s = (s ^ (u8)txt[k]) * 16777619u; s ^= dead * 7919u + 1;
+        if (s != sig[i]) { sig[i] = s; SelectObject(dc, font); s32 sz[2] = {0, 0}; GetTextExtentPoint32A(dc, txt, L, sz); s32 o = fh / 8 + 1, W = sz[0] + o * 2 + 4, H = sz[1] + o * 2 + 2; u32 *bits = 0;
+            PF_BMIH bi = {sizeof bi, W, -H, 1, 32, 0, 0, 0, 0, 0, 0}; void *bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (!bm || !bits) { sig[i] = 0; continue; }
+            void *ob = SelectObject(dc, bm); for (s32 k = 0; k < W * H; k++) bits[k] = 0; SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF); TextOutA(dc, o + 2, o + 1, txt, L);
+            static u8 cov[4096 * 4]; if (W * H > (s32)sizeof cov) { SelectObject(dc, ob); DeleteObject(bm); continue; } for (s32 k = 0; k < W * H; k++) cov[k] = (u8)(bits[k] & 0xFF);
+            u32 fr = dead ? 170 : 120, fg = dead ? 170 : 255, fb = dead ? 170 : 140;   /* friendly green */
+            for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) { u32 f = cov[y * W + x], e = 0; for (s32 dy = -o; dy <= o; dy++) for (s32 dx = -o; dx <= o; dx++) { s32 X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && cov[Y * W + X] > e) e = cov[Y * W + X]; }
+                u32 al = f > e ? f : e; al = al * 230 / 255; if (f > al) al = f; bits[y * W + x] = al << 24 | (fr * f / 255) << 16 | (fg * f / 255) << 8 | (fb * f / 255); }
+            if (!tex[i]) { glGenTextures(1, &tex[i]); glBindTexture(0x0DE1, tex[i]); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F); }
+            glBindTexture(0x0DE1, tex[i]); glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x80E1 /* BGRA */, 0x1401, bits); TW[i] = W; TH[i] = H; SelectObject(dc, ob); DeleteObject(bm); }
+        if (!tex[i] || TW[i] <= 0) continue;
+        s32 gx = (s32)(w[0] >> 16) - 40, gy = (s32)(w[0] & 0xFFFF) - 20; f32 d = w[1] / 100.0f, k = d < 8 ? 1.0f : 8.0f / d; if (k < 0.6f) k = 0.6f; f32 a = d < 60 ? 1.0f : d > 120 ? 0.35f : 1.0f - (d - 60) / 60 * 0.65f;
+        f32 x = g_scr[0] + gx * sx, yb = g_scr[1] + g_scr[3] - gy * sy, ww = TW[i] * k, hh = TH[i] * k, x0 = x - ww * 0.5f, y0 = yb, x1 = x0 + ww, y1 = y0 + hh;
+        glBindTexture(0x0DE1, tex[i]); glUniform1f(u_a, a); glUniform4f(u_r, x0 / cw * 2.0f - 1.0f, y0 / ch * 2.0f - 1.0f, x1 / cw * 2.0f - 1.0f, y1 / ch * 2.0f - 1.0f);
+        glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); }
+    glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
 static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuffer bound) */
     static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *font;
     if (!gl_ms_open() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
@@ -1954,27 +2121,27 @@ static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuf
     if (w != W || h != H) {   /* the window changed: new pictures */
         if (dc) DeleteDC(dc); if (font) DeleteObject(font); if (bm) DeleteObject(bm);
         W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0);
-        font = CreateFontA(-(s32)(18 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, "Arial"); if (bm) SelectObject(dc, bm); SelectObject(dc, font); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
+        font = CreateFontA(-(s32)(16 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, "Arial"); if (bm) SelectObject(dc, bm); SelectObject(dc, font); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
         if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
     if (!bits || !px) return;
-    u32 cur = g_r->pad[122], val[3]; u32 s = cur + 1; for (int i = 0; i < 3; i++) { val[i] = g_r->pad[123 + i]; s = s * 2003 + val[i]; }
+    u32 cur = g_r->pad[122], val[6]; u32 s = cur + 1; for (int i = 0; i < 6; i++) { val[i] = i < 3 ? g_r->pad[123 + i] : g_r->ui[225 + i]; s = s * 2003 + val[i]; }
     if (!tex) { glGenTextures(1, &tex); sig = 0; }
     glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
     if (s != sig) { sig = s;
         for (s32 i = 0; i < W * H; i++) bits[i] = 0;
-        for (u32 i = 0; i < 3; i++) { char t[12], *o = pf_num(t, val[i]); TextOutA(dc, (s32)((MS_X1 + 18 - MS_BX) * sx), (s32)((MS_ROW(i) - MS_BY - 10) * sy), t, (int)(o - t)); }
+        for (u32 i = 0; i < 6; i++) { char t[12], *o = pf_num(t, val[i]); TextOutA(dc, (s32)((MS_X1 + 18 - MS_BX) * sx), (s32)((MS_ROW(i) - MS_BY - 9) * sy), t, (int)(o - t)); }
         GdiFlush();
         for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {
-            f32 fx = MS_BX + (x + 0.5f) / sx, fy = MS_BY + (y + 0.5f) / sy; s32 i = (s32)((fy - MS_ROW(0) + 27.5f) / 55.0f); if (i < 0) i = 0; if (i > 2) i = 2;
+            f32 fx = MS_BX + (x + 0.5f) / sx, fy = MS_BY + (y + 0.5f) / sy; s32 i = 0; for (int j = 1; j < 6; j++) if (fy > MS_ROW(j) - 13) i = j;
             f32 dy = fy - MS_ROW(i), p[4] = {0, 0, 0, 0}; int on = (u32)i == cur;
-            if (on && dy > -18 && dy < 18) ms_blend(p, 0.35f, 0.65f, 0.95f, 0.16f);                        /* the chosen row */
+            if (on && dy > -12 && dy < 12) ms_blend(p, 0.35f, 0.65f, 0.95f, 0.16f);                        /* the chosen row */
             f32 v = val[i] > 100 ? 100 : val[i] < 1 ? 1 : (f32)val[i], kx = MS_X0 + (v - 1) * (MS_X1 - MS_X0) / 99.0f;
             f32 nx = fx < MS_X0 ? MS_X0 : fx > MS_X1 ? MS_X1 : fx, d = ms_sqrt((fx - nx) * (fx - nx) * u * u + dy * dy);   /* distance to the track's line */
-            ms_blend(p, 0.45f, 0.68f, 0.85f, (6.0f - d) * sy + 0.5f);                                      /* the track: outline, dark inside, filled up to the knob */
-            f32 in = (5.0f - d) * sy + 0.5f; ms_blend(p, 0.02f, 0.08f, 0.13f, in);
+            ms_blend(p, 0.45f, 0.68f, 0.85f, (5.0f - d) * sy + 0.5f);                                      /* the track: outline, dark inside, filled up to the knob */
+            f32 in = (4.0f - d) * sy + 0.5f; ms_blend(p, 0.02f, 0.08f, 0.13f, in);
             if (fx < kx) { f32 sh = 1.0f - (dy + 5.0f) * 0.045f; if (on) ms_blend(p, 0.42f * sh, 0.76f * sh, 1.0f * sh, in); else ms_blend(p, 0.12f * sh, 0.43f * sh, 0.59f * sh, in); }
             f32 kd = ms_sqrt((fx - kx) * (fx - kx) * u * u + dy * dy), ks = 0.95f - (dy + 10) * 0.018f;             /* the knob */
-            ms_blend(p, 0, 0, 0, ((11.5f - kd) * sy + 0.5f) * 0.6f); ms_blend(p, ks * (on ? 0.95f : 0.6f), ks * (on ? 0.99f : 0.75f), ks * (on ? 1.05f : 0.85f), (10.0f - kd) * sy + 0.5f);
+            ms_blend(p, 0, 0, 0, ((10.0f - kd) * sy + 0.5f) * 0.6f); ms_blend(p, ks * (on ? 0.95f : 0.6f), ks * (on ? 0.99f : 0.75f), ks * (on ? 1.05f : 0.85f), (8.5f - kd) * sy + 0.5f);
             { u32 c = bits[y * W + x] >> 8 & 255; if (c) ms_blend(p, on ? 0.84f : 0.6f, on ? 0.93f : 0.82f, 0.98f, c / 255.0f); }
             u8 *q = px + (y * W + x) * 4; for (int k = 0; k < 4; k++) { f32 z = p[k] > 1 ? 1 : p[k] < 0 ? 0 : p[k]; q[k] = (u8)(z * 255.0f + 0.5f); } }
         glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
@@ -1984,6 +2151,590 @@ static void ms_draw(s32 cw, s32 ch) {   /* (inside present_tex, default framebuf
     glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
     glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
 
+/* Dec 6: the GAMER TAG screen's name box (input.c gt_screen: ui[0] = tick | 1 while open, ui[1] = length, ui[2..5] = the
+   characters). Frame position: the panel at (85, 60), the box at (115, 205), 410 x 46, under the first line of text. */
+int gl_gt_open(void) { u32 t = g_r ? g_r->ui[0] : 0; s32 age = (s32)(GetTickCount() - t); return t && age < 300; }
+#define GT_BX 115.0f
+#define GT_BY 205.0f
+#define GT_BW 410.0f
+#define GT_BH 46.0f
+static void gt_draw(s32 cw, s32 ch) {
+    static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *font;
+    if (!gl_gt_open() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f;
+    f32 X0 = g_scr[0] + GT_BX * sx, Y1 = g_scr[1] + g_scr[3] - GT_BY * sy;
+    s32 w = (s32)(GT_BW * sx + 0.5f), h = (s32)(GT_BH * sy + 0.5f); if (w < 60 || h < 12 || w > 4000 || h > 2000) return;
+    if (w != W || h != H) {
+        if (dc) DeleteDC(dc); if (font) DeleteObject(font); if (bm) DeleteObject(bm);
+        W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0);
+        font = CreateFontA(-(s32)(26 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4 /* ANTIALIASED_QUALITY */, 0, "Arial"); if (bm) SelectObject(dc, bm); SelectObject(dc, font); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
+        if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
+    if (!bits || !px) return;
+    char t[20]; u32 n = g_r->ui[1]; if (n > 15) n = 15; for (u32 i = 0; i < n; i++) t[i] = (char)(g_r->ui[2 + i / 4] >> (i % 4 * 8));
+    u32 blink = (GetTickCount() / 500) & 1; u32 sg = n + 1 + blink * 977; for (u32 i = 0; i < n; i++) sg = sg * 131 + (u8)t[i];
+    if (!tex) { glGenTextures(1, &tex); sig = 0; }
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
+    if (sg != sig) { sig = sg;
+        for (s32 i = 0; i < W * H; i++) bits[i] = 0;
+        u32 L = n; if (!blink) t[L++] = '_'; s32 tx = (s32)(14 * sx);
+        if (L) TextOutA(dc, tx, (s32)((GT_BH - 30) * 0.5f * sy), t, (int)L);
+        GdiFlush();
+        f32 bw = 2.0f * sy; if (bw < 1.0f) bw = 1.0f;
+        for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {
+            f32 e = (f32)x; if (W - 1 - x < e) e = (f32)(W - 1 - x); if (y < e) e = (f32)y; if (H - 1 - y < e) e = (f32)(H - 1 - y);   /* distance to the edge */
+            f32 r = 0.02f, g = 0.08f, b = 0.13f, a = 0.85f;
+            if (e < bw) { r = 0.45f; g = 0.68f; b = 0.85f; a = 1.0f; }
+            u32 c = bits[y * W + x] >> 8 & 255; if (c) { f32 k = c / 255.0f; r += (0.92f - r) * k; g += (0.97f - g) * k; b += (1.0f - b) * k; a += (1.0f - a) * k; }
+            u8 *q = px + (y * W + x) * 4; q[0] = (u8)(r * 255); q[1] = (u8)(g * 255); q[2] = (u8)(b * 255); q[3] = (u8)(a * 255); }
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, px); }
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
+    X0 = (f32)(s32)X0; Y1 = (f32)(s32)Y1;
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+
+/* Dec 7: the lobby's lab scene (stage 2 of the lobby redesign), in the left part of the game's blue lobby panel while the lobby is open
+   (RING ui[16], input.c lobby_feed). A room drawn by one fragment shader (floor grid, wall panels, light strips), four podiums, and on
+   them the players' characters: this PC's player on the front podium, the others behind. The characters are the game's own models
+   with their idle animation baked by tools\lobby_chars.py (loader\lobby\char0..3.bin = Tex, Brutus, Hawk, Flint). When a player's
+   character appears or changes, it spawns in: a beam of light, the body built up from the feet with a glowing edge, a hologram
+   that settles. A podium's ring is green when its player is ready (Accept), blue otherwise. nolab.txt = off. */
+#define LAB_BX 0.0f
+#define LAB_BY 0.0f
+#define LAB_BW 420.0f
+#define LAB_BH 402.0f
+static f32 lab_sin(f32 a) { f32 r; __asm__("fsin" : "=t"(r) : "0"(a)); return r; }
+static f32 lab_cos(f32 a) { f32 r; __asm__("fcos" : "=t"(r) : "0"(a)); return r; }
+typedef struct { int state; GLuint vf, vu, ib, tex[4]; u32 ntex, nprim, nv, nfr, prim[8][3]; f32 fps, height; u32 nhand; f32 *hand; } LabChar;
+static LabChar g_lc[8];   /* 0-3: the heroes holding their game slot 1 gun (Sc_w1_idle_general), 4-7: slot 2 (Sc_w2_idle_general, char<k>_w2.bin) */
+static void lab_load(int k) {
+    LabChar *c = &g_lc[k]; if (c->state) return; c->state = -1;
+    char nm[32] = "lobby\\char0.bin"; nm[10] = (char)('0' + (k & 3)); if (k >= 4) { const char *w = "_w2.bin"; for (int i = 0; w[i]; i++) nm[11 + i] = w[i]; nm[18] = 0; }
+    HANDLE f = CreateFileA(nm, 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) { info(" [lab] no "); info(nm); return; }
+    DWORD sz = GetFileSize(f, 0), rd = 0; u8 *b = sz > 32 && sz < 200u * 1024 * 1024 ? (u8 *)VirtualAlloc(0, sz, 0x3000, 4) : 0; if (!b) { CloseHandle(f); return; }
+    ReadFile(f, b, sz, &rd, 0); CloseHandle(f);
+    if (rd != sz || b[0] != 'B' || b[1] != 'F' || b[2] != 'L' || b[3] != '2') { VirtualFree(b, 0, 0x8000); return; }
+    u32 *h = (u32 *)(b + 4); c->ntex = h[0]; c->nprim = h[1]; c->nv = h[2]; c->nfr = h[3]; c->fps = ((f32 *)h)[4]; c->height = ((f32 *)h)[5];
+    if (c->ntex > 4 || c->nprim > 8 || !c->nfr) { VirtualFree(b, 0, 0x8000); return; }
+    u8 *p = b + 28;
+    glActiveTexture(0x84C0);
+    for (u32 t = 0; t < c->ntex; t++) { u32 w = ((u32 *)p)[0], hh = ((u32 *)p)[1]; p += 8;
+        glGenTextures(1, &c->tex[t]); glBindTexture(0x0DE1, c->tex[t]); glPixelStorei(0x0CF5, 1);
+        glTexImage2D(0x0DE1, 0, 0x8058, w, hh, 0, 0x1908, 0x1401, p); glGenerateMipmap(0x0DE1);
+        glTexParameteri(0x0DE1, 0x2801, 0x2703); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x2901); glTexParameteri(0x0DE1, 0x2803, 0x2901);
+        p += w * hh * 4; }
+    for (u32 i = 0; i < c->nprim; i++) { c->prim[i][0] = ((u32 *)p)[0]; c->prim[i][1] = ((u32 *)p)[1]; c->prim[i][2] = ((u32 *)p)[2]; p += 12; }
+    u32 ni = *(u32 *)p; p += 4;
+    glGenBuffers(1, &c->ib); glBindBuffer(0x8893, c->ib); glBufferData(0x8893, ni * 4, p, 0x88E4); p += ni * 4;
+    glGenBuffers(1, &c->vu); glBindBuffer(0x8892, c->vu); glBufferData(0x8892, c->nv * 8, p, 0x88E4); p += c->nv * 8;
+    glGenBuffers(1, &c->vf); glBindBuffer(0x8892, c->vf); glBufferData(0x8892, c->nfr * c->nv * 16, p, 0x88E4);
+    VirtualFree(b, 0, 0x8000); c->state = 1; info(" [lab] loaded "); info(nm);
+    /* Dec 8: the right hand's matrix in each frame (tools\lobby_chars.py --hands): 3 x 4 rows + the left palm, 15 f32 */
+    char hn[40] = "lobby\\char0_hand.bin"; hn[10] = (char)('0' + (k & 3)); if (k >= 4) { const char *w = "_w2_hand.bin"; for (int i = 0; w[i]; i++) hn[11 + i] = w[i]; hn[23] = 0; }
+    f = CreateFileA(hn, 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    sz = GetFileSize(f, 0); u8 *hb = sz > 36 && sz < 1u << 20 ? (u8 *)VirtualAlloc(0, sz, 0x3000, 4) : 0;
+    if (hb) { ReadFile(f, hb, sz, &rd, 0); u32 n = ((u32 *)hb)[1]; if (rd == sz && hb[0] == 'B' && hb[3] == '2' && n && 36 + n * 60 <= sz) { c->nhand = n; c->hand = (f32 *)(hb + 36); } else VirtualFree(hb, 0, 0x8000); }
+    CloseHandle(f); }
+/* Dec 8: the 27 player guns (tools\lobby_weapons.py -> lobby\weapons.bin; order of input.c g_wpn_name). The hero on the front podium holds the
+   primary chosen in EDIT CLASS (RING ui[23]); the others hold their usual one. */
+static GLint lu_bg[8], lu_m[12], lu_c[2];
+static void lab_attr(GLuint vb, u32 oa, u32 ob, u32 stride, GLuint vu);
+typedef struct { u32 nv, ni; GLuint tex, ib, vu, vf[4]; f32 grip[3], fwd, gq[4]; f32 *pos; signed char *nrm; } LabGun;
+static LabGun g_lg[27]; static int g_lg_state; static f32 g_sock[4][2][12];   /* lobby\sockets.bin (tools\lobby_sockets.py, measured in the game) */
+static void lab_guns(void) {
+    if (g_lg_state) return; g_lg_state = -1;
+    HANDLE f = CreateFileA("lobby\\weapons.bin", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) { info(" [lab] no lobby\\weapons.bin"); return; }
+    DWORD sz = GetFileSize(f, 0), rd = 0; u8 *b = sz > 8 && sz < 64u << 20 ? (u8 *)VirtualAlloc(0, sz, 0x3000, 4) : 0; if (!b) { CloseHandle(f); return; }
+    ReadFile(f, b, sz, &rd, 0); CloseHandle(f);
+    if (rd != sz || b[0] != 'B' || b[1] != 'F' || b[2] != 'W' || b[3] != '1') { VirtualFree(b, 0, 0x8000); return; }
+    u32 n = *(u32 *)(b + 4); u8 *p = b + 8, *e = b + sz; if (n > 27) n = 27;
+    for (u32 i = 0; i < n; i++) { LabGun *g = &g_lg[i]; if (p + 48 > e) break;
+        u32 nv = ((u32 *)p)[0], ni = ((u32 *)p)[1], tw = ((u32 *)p)[2], th = ((u32 *)p)[3]; f32 *gf = (f32 *)(p + 16); p += 48;
+        if (p + tw * th * 4 + nv * 24 + ni * 4 > e) break;
+        g->grip[0] = gf[0]; g->grip[1] = gf[1]; g->grip[2] = gf[2]; g->fwd = gf[3]; for (int q = 0; q < 4; q++) g->gq[q] = gf[4 + q];
+        if (tw && th) { glActiveTexture(0x84C0); glGenTextures(1, &g->tex); glBindTexture(0x0DE1, g->tex); glPixelStorei(0x0CF5, 1);
+            glTexImage2D(0x0DE1, 0, 0x8058, tw, th, 0, 0x1908, 0x1401, p); glGenerateMipmap(0x0DE1);
+            glTexParameteri(0x0DE1, 0x2801, 0x2703); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x2901); glTexParameteri(0x0DE1, 0x2803, 0x2901); }
+        p += tw * th * 4;
+        if (nv && ni) {
+            g->pos = (f32 *)VirtualAlloc(0, nv * 16, 0x3000, 4); g->nrm = (signed char *)VirtualAlloc(0, nv * 4, 0x3000, 4); f32 *uv = (f32 *)VirtualAlloc(0, nv * 8, 0x3000, 4);
+            if (!g->pos || !g->nrm || !uv) break;
+            for (u32 v = 0; v < nv; v++) { u8 *q = p + v * 24; f32 *fp = (f32 *)q; g->pos[v * 3] = fp[0]; g->pos[v * 3 + 1] = fp[1]; g->pos[v * 3 + 2] = fp[2];
+                g->nrm[v * 4] = (signed char)q[12]; g->nrm[v * 4 + 1] = (signed char)q[13]; g->nrm[v * 4 + 2] = (signed char)q[14]; g->nrm[v * 4 + 3] = 0;
+                uv[v * 2] = ((f32 *)(q + 16))[0]; uv[v * 2 + 1] = ((f32 *)(q + 16))[1]; }
+            glGenBuffers(1, &g->vu); glBindBuffer(0x8892, g->vu); glBufferData(0x8892, nv * 8, uv, 0x88E4); VirtualFree(uv, 0, 0x8000);
+            glGenBuffers(1, &g->ib); glBindBuffer(0x8893, g->ib); glBufferData(0x8893, ni * 4, p + nv * 24, 0x88E4); glBindBuffer(0x8893, 0);
+            glGenBuffers(4, g->vf); g->nv = nv; g->ni = ni; }
+        p += nv * 24 + ni * 4; }
+    f = CreateFileA("lobby\\sockets.bin", 0x80000000, 1, 0, 3, 0x80, 0);
+    if (f != (HANDLE)-1) { u8 sb[4 + sizeof g_sock]; DWORD r2 = 0; ReadFile(f, sb, sizeof sb, &r2, 0); CloseHandle(f);
+        if (r2 == sizeof sb && sb[0] == 'B' && sb[3] == '1') { u8 *d = (u8 *)g_sock; for (u32 i = 0; i < sizeof g_sock; i++) d[i] = sb[4 + i]; g_lg_state = 1; } }
+    if (g_lg_state == 1) info(" [lab] guns loaded"); else info(" [lab] no lobby\\sockets.bin"); }
+/* the gun in the hands of the hero on podium s, frame fa..fb (lf): vertices into the hero's own model space, drawn with its uniforms */
+static void lab_gun_draw(int s, LabChar *c, int gi, u32 fa, u32 fb, f32 lf) {
+    if (g_lg_state != 1 || gi < 0 || gi >= 27 || !c->nhand) return; LabGun *g = &g_lg[gi]; if (!g->nv) return;
+    /* gun = hand * socket * grip^-1 (the game's own hold, measured: tools\lobby_sockets.py); the hand matrix blended between two frames */
+    f32 *A = c->hand + (fa % c->nhand) * 15, *B = c->hand + (fb % c->nhand) * 15, H[12]; for (int i = 0; i < 12; i++) H[i] = A[i] + (B[i] - A[i]) * lf;
+    int hero = (int)(c - g_lc) & 3; if (c < g_lc || c >= g_lc + 8) return; f32 *so = g_sock[hero][gi < 6 ? 1 : 0];
+    f32 w = g->gq[0], x = g->gq[1], y = g->gq[2], z = g->gq[3];
+    f32 RG[9] = {1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)};
+    f32 M[12];   /* M = H * S * G^-1 as one 3 x 4: rotation H.R * S.R * RG^T, position H.R * (S.p - S.R * RG^T * grip) + H.p */
+    f32 SG[9]; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) SG[i * 3 + j] = so[i * 3] * RG[j * 3] + so[i * 3 + 1] * RG[j * 3 + 1] + so[i * 3 + 2] * RG[j * 3 + 2];
+    f32 sp[3]; for (int i = 0; i < 3; i++) sp[i] = so[9 + i] - (SG[i * 3] * g->grip[0] + SG[i * 3 + 1] * g->grip[1] + SG[i * 3 + 2] * g->grip[2]);
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) M[i * 4 + j] = H[i * 4] * SG[j] + H[i * 4 + 1] * SG[3 + j] + H[i * 4 + 2] * SG[6 + j];
+        M[i * 4 + 3] = H[i * 4] * sp[0] + H[i * 4 + 1] * sp[1] + H[i * 4 + 2] * sp[2] + H[i * 4 + 3]; }
+    static u8 *buf; static u32 cap; u32 need = g->nv * 16; if (need > cap) { if (buf) VirtualFree(buf, 0, 0x8000); buf = (u8 *)VirtualAlloc(0, need, 0x3000, 4); cap = buf ? need : 0; } if (!buf) return;
+    for (u32 v = 0; v < g->nv; v++) { f32 *q = g->pos + v * 3, *o = (f32 *)(buf + v * 16);
+        for (int i = 0; i < 3; i++) o[i] = M[i * 4] * q[0] + M[i * 4 + 1] * q[1] + M[i * 4 + 2] * q[2] + M[i * 4 + 3];
+        signed char *nn = g->nrm + v * 4, *on = (signed char *)(o + 3);
+        for (int i = 0; i < 3; i++) on[i] = (signed char)(M[i * 4] * nn[0] + M[i * 4 + 1] * nn[1] + M[i * 4 + 2] * nn[2]); on[3] = 0; }
+    glBindBuffer(0x8892, g->vf[s & 3]); glBufferData(0x8892, need, buf, 0x88E0);
+    glUniform1f(lu_m[6], 0); lab_attr(g->vf[s & 3], 0, 0, 16, g->vu); glBindBuffer(0x8893, g->ib);
+    if (g->tex) glBindTexture(0x0DE1, g->tex); glDrawElements(4, g->ni, 0x1405, 0); }
+static GLuint g_lab_fbo, g_lab_col, g_lab_dep, g_lab_bg, g_lab_mesh, g_lab_comp, g_lab_vao, g_lab_pod, g_lab_beam; static s32 g_lab_w, g_lab_h; static u32 g_lab_npod, g_lab_nbeam;
+static void lab_cyl(f32 *o, u32 *n, f32 r0, f32 r1, f32 y0, f32 y1, f32 part, int cap) {   /* a triangle list: pos3 f32 + normal s8x4 (as one f32) + uv2 f32 = 24 bytes */
+    for (int i = 0; i < 48; i++) { f32 a0 = i * 6.2831853f / 48, a1 = (i + 1) * 6.2831853f / 48, c0 = lab_cos(a0), s0 = lab_sin(a0), c1 = lab_cos(a1), s1 = lab_sin(a1);
+        f32 q[6][5] = {{c0 * r0, y0, s0 * r0, 0, 0}, {c1 * r0, y0, s1 * r0, 0, 0}, {c1 * r1, y1, s1 * r1, 1, 0}, {c0 * r0, y0, s0 * r0, 0, 0}, {c1 * r1, y1, s1 * r1, 1, 0}, {c0 * r1, y1, s0 * r1, 1, 0}};
+        for (int v = 0; v < 6; v++) { f32 *d = o + (*n) * 6; int ix = (v == 1 || v == 2 || v == 4) ? 1 : 0; f32 cc = ix ? c1 : c0, ss = ix ? s1 : s0;
+            d[0] = q[v][0]; d[1] = q[v][1]; d[2] = q[v][2]; signed char *nn = (signed char *)&d[3]; nn[0] = (signed char)(cc * 127); nn[1] = 0; nn[2] = (signed char)(ss * 127); nn[3] = 0; d[4] = q[v][3]; d[5] = part; (*n)++; }
+        if (cap) { f32 t[3][3] = {{0, y1, 0}, {c1 * r1, y1, s1 * r1}, {c0 * r1, y1, s0 * r1}}; f32 rr[3] = {0, 1, 1};
+            for (int v = 0; v < 3; v++) { f32 *d = o + (*n) * 6; d[0] = t[v][0]; d[1] = t[v][1]; d[2] = t[v][2]; signed char *nn = (signed char *)&d[3]; nn[0] = 0; nn[1] = 127; nn[2] = 0; nn[3] = 0; d[4] = rr[v]; d[5] = part + 1; (*n)++; } } } }
+static GLuint lab_compile(GLenum type, const char *src) {   /* like compile(), the error into lab_log.txt (info() holds 250 characters) */
+    GLuint s = glCreateShader(type); glShaderSource(s, 1, &src, 0); glCompileShader(s); GLint ok = 0; glGetShaderiv(s, 0x8B81, &ok); if (ok) return s;
+    char log[2000]; GLsizei n = 0; glGetShaderInfoLog(s, 1999, &n, log); HANDLE fh = CreateFileA("lab_log.txt", 0x40000000, 1, 0, 4, 0x80, 0);
+    if (fh != (HANDLE)-1) { DWORD w; WriteFile(fh, log, n, &w, 0); WriteFile(fh, "\r\n----\r\n", 8, &w, 0); CloseHandle(fh); } return 0; }
+static int lab_init(void) {
+    static int st; if (st) return st > 0; st = -1;
+    static const char *vbg = "#version 130\nout vec2 q;\nvoid main() { vec2 v = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); q = v * 2.0 - 1.0; gl_Position = vec4(q, 0.0, 1.0); }\n";
+    static const char *fbg =
+        "#version 130\nin vec2 q; out vec4 o; uniform vec4 eye4, fw4, rt4, up4; uniform vec4 pr; uniform vec4 pc[4]; uniform vec4 pp[4]; uniform float tm;\n"
+        "float ln(float x, float w) { float d = abs(fract(x) - 0.5); return 1.0 - smoothstep(0.5 - w, 0.5, d); }\n"
+        "void main() { vec3 eye = eye4.xyz, fw = fw4.xyz, rt = rt4.xyz, up = up4.xyz; vec3 d = normalize(fw * pr.x + rt * q.x * pr.y + up * q.y); float t = 1e4; int s = 0; float tt;\n"
+        "  if (d.y < 0.0) { tt = -eye.y / d.y; if (tt < t) { t = tt; s = 1; } }\n"
+        "  if (d.y > 0.0) { tt = (4.2 - eye.y) / d.y; if (tt < t) { t = tt; s = 2; } }\n"
+        "  if (d.z < 0.0) { tt = (-5.0 - eye.z) / d.z; if (tt < t) { t = tt; s = 3; } }\n"
+        "  if (d.x != 0.0) { tt = (sign(d.x) * 5.5 - eye.x) / d.x; if (tt > 0.0 && tt < t) { t = tt; s = 4; } }\n"
+        "  vec3 p = eye + d * t; vec3 c;\n"
+        "  if (s == 1) { c = vec3(0.025, 0.04, 0.07) + vec3(0.02, 0.03, 0.05) * smoothstep(8.0, 0.0, length(p.xz));\n"
+        "    float g = max(ln(p.x * 1.0, 0.02), ln(p.z * 1.0, 0.02)); c += vec3(0.05, 0.16, 0.26) * g * smoothstep(9.0, 2.0, t);\n"
+        "    for (int i = 0; i < 4; i++) { float r = length(p.xz - pp[i].xy); c += pc[i].rgb * pc[i].a * (0.55 * exp(-r * r * 3.0) + 0.9 * smoothstep(0.05, 0.0, abs(r - 0.78))); } }\n"
+        "  else if (s == 3 || s == 4) { float u = s == 3 ? p.x : p.z; c = mix(vec3(0.05, 0.08, 0.13), vec3(0.09, 0.13, 0.2), smoothstep(0.0, 3.0, p.y));\n"
+        "    float seam = ln(u / 1.4 + 0.5, 0.012) + ln(p.y / 1.3, 0.008); c *= 1.0 - 0.45 * clamp(seam, 0.0, 1.0);\n"
+        "    c += vec3(0.25, 0.65, 1.0) * (smoothstep(3.25, 3.2, abs(p.y - 3.0) + 3.0) * 0.0 + (1.0 - smoothstep(0.0, 0.06, abs(p.y - 3.1))) * 1.1);\n"
+        "    c += vec3(0.2, 0.55, 0.9) * (1.0 - smoothstep(0.0, 0.03, abs(p.y - 0.12))) * 0.8;\n"
+        "    if (s == 3) { float r = length(vec2(p.x, p.y - 2.0)); c += vec3(0.15, 0.5, 0.9) * (1.0 - smoothstep(0.0, 0.04, abs(r - 1.2))) * (0.6 + 0.4 * sin(tm * 1.5));\n"
+        "      c += vec3(0.1, 0.35, 0.7) * (1.0 - smoothstep(0.0, 0.02, abs(r - 0.9))) * 0.6; c += vec3(0.08, 0.25, 0.5) * smoothstep(1.2, 0.0, r) * 0.25; } }\n"
+        "  else { c = vec3(0.03, 0.05, 0.08); float l = ln(p.x / 2.0, 0.1) * ln(p.z / 2.5, 0.15); c += vec3(0.5, 0.8, 1.0) * l * 0.35; }\n"
+        "  c = mix(c, vec3(0.02, 0.06, 0.12), clamp(t / 16.0, 0.0, 0.7)); o = vec4(c, 1.0); }\n";
+    static const char *vm =
+        "#version 130\nin vec3 pa; in vec4 na; in vec3 pb; in vec4 nb; in vec2 tc; uniform vec4 r0, r1, r2, r3, ob, ob2; uniform float lf;\n"
+        "out vec3 wp; out vec3 wn; out vec2 uv;\n"
+        "void main() { vec3 p = mix(pa, pb, lf) * ob.w; vec3 n = mix(na.xyz, nb.xyz, lf); float c = cos(ob.z), s = sin(ob.z);\n"
+        "  wp = vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z) + vec3(ob.x, ob2.x, ob.y); wn = vec3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z); uv = tc;\n"
+        "  vec4 h = vec4(wp, 1.0); gl_Position = vec4(dot(r0, h), dot(r1, h), dot(r2, h), dot(r3, h)); }\n";
+    static const char *fm =
+        "#version 130\nin vec3 wp; in vec3 wn; in vec2 uv; out vec4 o; uniform sampler2D t; uniform vec4 ob2, col; uniform vec4 eye4; uniform float tm; uniform int mode;\n"
+        "void main() { vec3 eye = eye4.xyz; vec3 n = normalize(wn + vec3(1e-5)); vec3 v = normalize(eye - wp); float fr = pow(1.0 - abs(dot(n, v)), 2.5);\n"
+        "  if (mode == 0) { vec4 tx = texture(t, uv); if (wp.y > ob2.y) discard;\n"
+        "    vec3 L = normalize(vec3(-0.35, 0.75, 0.6)); float df = max(dot(n, L), 0.0) * 0.85 + 0.3 + 0.25 * max(dot(n, normalize(vec3(0.6, 0.3, 0.7))), 0.0);\n"
+        "    vec3 c = tx.rgb * df + vec3(0.3, 0.65, 1.0) * fr * 0.7;\n"
+        "    float e = 1.0 - smoothstep(0.0, 0.12, ob2.y - wp.y); c += vec3(0.45, 0.9, 1.0) * e * 2.2;\n"
+        "    vec3 hc = vec3(0.3, 0.8, 1.0) * (0.55 + 0.45 * sin(wp.y * 140.0 - tm * 12.0)) + fr * vec3(0.5, 0.9, 1.0);\n"
+        "    o = vec4(mix(c, hc, ob2.z * 0.85), 1.0); }\n"
+        "  else if (mode == 1) { float top = step(0.5, uv.y); vec3 base = vec3(0.07, 0.09, 0.13) * (0.4 + 0.6 * max(dot(n, normalize(vec3(-0.35, 0.75, 0.6))), 0.0)) + vec3(0.1, 0.18, 0.3) * fr;\n"
+        "    float rr = uv.x; float ring = top * ((1.0 - smoothstep(0.0, 0.03, abs(rr - 0.9))) + 0.5 * (1.0 - smoothstep(0.0, 0.02, abs(rr - 0.6))));\n"
+        "    float band = (1.0 - top) * (1.0 - smoothstep(0.0, 0.12, abs(uv.x - 0.75)));\n"
+        "    o = vec4(base + col.rgb * col.a * (ring * 1.6 + band * 1.2 + top * 0.08), 1.0); }\n"
+        "  else { float a = col.a * (1.0 - uv.x) * (0.35 + 0.65 * fr) * (0.75 + 0.25 * sin(uv.x * 30.0 - tm * 9.0)); o = vec4(col.rgb * a, a); } }\n";
+    static const char *fc = "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\n"
+        "void main() { vec4 c = texture(t, uv); float a = smoothstep(0.0, 0.06, 1.0 - uv.x) * smoothstep(0.0, 0.05, uv.y); o = vec4(c.rgb, a); }\n";
+    static const char *vc = "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = q; gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n";
+    GLuint a = lab_compile(0x8B31, vbg), b2 = lab_compile(0x8B30, fbg), c2 = lab_compile(0x8B31, vm), d2 = lab_compile(0x8B30, fm), e2 = lab_compile(0x8B31, vc), f2 = lab_compile(0x8B30, fc);
+    if (!a || !b2 || !c2 || !d2 || !e2 || !f2) { info(" [lab] shader failed"); return 0; }
+    g_lab_bg = glCreateProgram(); glAttachShader(g_lab_bg, a); glAttachShader(g_lab_bg, b2); glBindFragDataLocation(g_lab_bg, 0, "o"); glLinkProgram(g_lab_bg);
+    g_lab_mesh = glCreateProgram(); glAttachShader(g_lab_mesh, c2); glAttachShader(g_lab_mesh, d2); glBindFragDataLocation(g_lab_mesh, 0, "o");
+    glBindAttribLocation(g_lab_mesh, 0, "pa"); glBindAttribLocation(g_lab_mesh, 1, "na"); glBindAttribLocation(g_lab_mesh, 3, "pb"); glBindAttribLocation(g_lab_mesh, 4, "nb"); glBindAttribLocation(g_lab_mesh, 2, "tc"); glLinkProgram(g_lab_mesh);
+    g_lab_comp = glCreateProgram(); glAttachShader(g_lab_comp, e2); glAttachShader(g_lab_comp, f2); glBindFragDataLocation(g_lab_comp, 0, "o"); glLinkProgram(g_lab_comp);
+    static const char *nb[8] = {"eye4", "fw4", "rt4", "up4", "pr", "pc", "pp", "tm"}; for (int i = 0; i < 8; i++) lu_bg[i] = glGetUniformLocation(g_lab_bg, nb[i]);
+    static const char *nmn[12] = {"r0", "r1", "r2", "r3", "ob", "ob2", "lf", "t", "col", "eye4", "tm", "mode"}; for (int i = 0; i < 12; i++) lu_m[i] = glGetUniformLocation(g_lab_mesh, nmn[i]);
+    lu_c[0] = glGetUniformLocation(g_lab_comp, "r"); lu_c[1] = glGetUniformLocation(g_lab_comp, "t");
+    glGenVertexArrays(1, &g_lab_vao);
+    f32 *buf = (f32 *)VirtualAlloc(0, 48 * 9 * 6 * 4 * 4, 0x3000, 4); u32 n = 0; if (!buf) return 0;
+    lab_cyl(buf, &n, 0.66f, 0.62f, 0.0f, 0.26f, 0.0f, 1); g_lab_npod = n;
+    glGenBuffers(1, &g_lab_pod); glBindBuffer(0x8892, g_lab_pod); glBufferData(0x8892, n * 24, buf, 0x88E4);
+    n = 0; lab_cyl(buf, &n, 0.52f, 0.52f, 0.0f, 2.8f, 0.0f, 0); g_lab_nbeam = n;
+    for (u32 i = 0; i < n; i++) buf[i * 6 + 4] = buf[i * 6 + 1] / 2.8f;
+    glGenBuffers(1, &g_lab_beam); glBindBuffer(0x8892, g_lab_beam); glBufferData(0x8892, n * 24, buf, 0x88E4);
+    VirtualFree(buf, 0, 0x8000); st = 1; info(" [lab] ready"); return 1; }
+static void lab_attr(GLuint vb, u32 oa, u32 ob, u32 stride, GLuint vu) {   /* attributes 0/1 = frame A, 3/4 = frame B, 2 = uv */
+    glBindBuffer(0x8892, vb);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, 0x1406, 0, stride, (void *)oa); glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, 0x1400, 1, stride, (void *)(oa + 12));
+    glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, 0x1406, 0, stride, (void *)ob); glEnableVertexAttribArray(4); glVertexAttribPointer(4, 4, 0x1400, 1, stride, (void *)(ob + 12));
+    glEnableVertexAttribArray(2); if (vu) { glBindBuffer(0x8892, vu); glVertexAttribPointer(2, 2, 0x1406, 0, 8, (void *)0); } else glVertexAttribPointer(2, 2, 0x1406, 0, stride, (void *)(oa + 16)); }
+static int lobby_join(void) { u32 t = g_r->ui[100]; return t && (s32)(GetTickCount() - t) < 400; }   /* Dec 14: the loader passes the game's JOIN CAMPAIGN screen (lobby.h): the lobby stays in view */
+static void lab_draw(s32 cw, s32 ch) {
+    if (g_r && g_scr[2] > 0 && g_scr[3] > 0 && lobby_join()) { glBindFramebuffer(0x8D40, 0); glEnable(0x0C11); glScissor((s32)g_scr[0], (s32)g_scr[1], (s32)g_scr[2], (s32)g_scr[3]); glColorMask(1, 1, 1, 1); glClearColor(0.01f, 0.03f, 0.07f, 1); glClear(0x4000); glDisable(0x0C11); }   /* over the game's screen */
+    static int off = -1; static u32 toff; u32 now = GetTickCount(); if (off < 0 || now - toff > 1000) { toff = now; off = GetFileAttributesA("nolab.txt") != 0xFFFFFFFF; }
+    if (off || !g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[16]; if (!t0 || (s32)(now - t0) > 400) return;
+    if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du && !lobby_join()) return;   /* another menu on top of the lobby (the character picker): the game's own screen shows */
+    if (!lab_init()) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f;
+    s32 X0 = (s32)(g_scr[0] + LAB_BX * sx), Y0 = (s32)(g_scr[1] + g_scr[3] - (LAB_BY + LAB_BH) * sy), w = (s32)(LAB_BW * sx), h = (s32)(LAB_BH * sy);
+    if (w < 32 || h < 32 || w > 4096 || h > 4096) return;
+    if (w != g_lab_w || h != g_lab_h) { g_lab_w = w; g_lab_h = h;
+        if (!g_lab_fbo) { glGenFramebuffers(1, &g_lab_fbo); glGenTextures(1, &g_lab_col); glGenRenderbuffers(1, &g_lab_dep); }
+        glActiveTexture(0x84C0); glBindTexture(0x0DE1, g_lab_col); glTexImage2D(0x0DE1, 0, 0x8058, w, h, 0, 0x1908, 0x1401, 0);
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glBindRenderbuffer(0x8D41, g_lab_dep); glRenderbufferStorage(0x8D41, 0x81A6, w, h);
+        glBindFramebuffer(0x8D40, g_lab_fbo); glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, g_lab_col, 0); glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, g_lab_dep); }
+    /* who stands where: podium 0 (front) = this PC's player, 1..3 = the others */
+    static const f32 PX[4] = {0.0f, -1.45f, 0.95f, 1.75f}, PZ[4] = {1.0f, -0.6f, -1.6f, 0.2f};   /* Dec 8 (user): the back podium moved right of centre, it was hidden behind the front hero */
+    static int sh[4] = {-1, -1, -1, -1}; static u32 st0[4]; static u32 tstart;
+    int who[4] = {-1, -1, -1, -1}, pchar[4] = {-1, -1, -1, -1}, prdy[4] = {0, 0, 0, 0}, np = 1;
+    for (int i = 0; i < 8; i++) { u32 f = g_r->ui[32 + i * 8]; if (!(f & 1)) continue; int slot;
+        if ((f & 0x100) && who[0] < 0) slot = 0; else if (np < 4) slot = np++; else continue;
+        who[slot] = i; u32 cc = g_r->ui[32 + i * 8 + 2]; pchar[slot] = cc < 4 ? (int)cc : -1; prdy[slot] = (f & 0x20) != 0; }
+    if (!tstart) tstart = now; f32 tm = (now - tstart) / 1000.0f;
+    { u32 tp = g_r->ui[20], tq = g_r->ui[27]; if (((tp && (s32)(now - tp) < 400) || (tq && (s32)(now - tq) < 400)) && g_r->ui[21] < 4 && who[0] >= 0) pchar[0] = (int)g_r->ui[21]; }   /* Dec 8: EDIT CLASS shows the hero being edited */
+    for (int s = 0; s < 4; s++) if (pchar[s] != sh[s]) { sh[s] = pchar[s]; st0[s] = now; if (pchar[s] >= 0) lab_load(pchar[s]); }
+    /* camera */
+    f32 eye[3] = {0.0f, 1.55f, 6.2f}, tg[3] = {0.0f, 1.0f, -0.2f}, fw[3] = {tg[0] - eye[0], tg[1] - eye[1], tg[2] - eye[2]};
+    f32 l = ms_sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]); fw[0] /= l; fw[1] /= l; fw[2] /= l;
+    f32 rt[3] = {-fw[2], 0.0f, fw[0]}; l = ms_sqrt(rt[0] * rt[0] + rt[2] * rt[2]); rt[0] /= l; rt[2] /= l;
+    f32 up[3] = {rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]};
+    f32 asp = (f32)w / (f32)h, fy = 3.2f, k = fy / asp, nr = 0.1f, fr = 60.0f, A = (fr + nr) / (nr - fr), B = 2 * fr * nr / (nr - fr);
+    f32 de = -(rt[0] * eye[0] + rt[1] * eye[1] + rt[2] * eye[2]), du = -(up[0] * eye[0] + up[1] * eye[1] + up[2] * eye[2]), df = fw[0] * eye[0] + fw[1] * eye[1] + fw[2] * eye[2];
+    f32 R0[4] = {rt[0] * k, rt[1] * k, rt[2] * k, de * k}, R1[4] = {up[0] * fy, up[1] * fy, up[2] * fy, du * fy};
+    f32 R2[4] = {-fw[0] * A, -fw[1] * A, -fw[2] * A, df * A + B}, R3[4] = {fw[0], fw[1], fw[2], -df};
+    /* podium colours: green = ready, blue = not ready, dim = empty; brighter while spawning */
+    f32 pc[16], pp[16];
+    for (int s = 0; s < 4; s++) { f32 e = (now - st0[s]) / 1000.0f; f32 boost = (pchar[s] >= 0 && e < 1.6f) ? 1.0f + (1.6f - e) : 1.0f;
+        if (who[s] < 0) { pc[s * 4] = 0.15f; pc[s * 4 + 1] = 0.35f; pc[s * 4 + 2] = 0.6f; pc[s * 4 + 3] = 0.35f + 0.15f * lab_sin(tm * 2.0f + s); }
+        else if (prdy[s]) { pc[s * 4] = 0.25f; pc[s * 4 + 1] = 1.0f; pc[s * 4 + 2] = 0.45f; pc[s * 4 + 3] = boost; }
+        else { pc[s * 4] = 0.25f; pc[s * 4 + 1] = 0.7f; pc[s * 4 + 2] = 1.0f; pc[s * 4 + 3] = boost; }
+        pp[s * 4] = PX[s]; pp[s * 4 + 1] = PZ[s]; pp[s * 4 + 2] = pp[s * 4 + 3] = 0; }
+    glBindFramebuffer(0x8D40, g_lab_fbo); glViewport(0, 0, w, h); glDisable(0x0C11); glDisable(0x0BE2); glDisable(0x0B44); glDisable(0x0B90);
+    glColorMask(1, 1, 1, 1); glDepthMask(1); glClearDepth(1); glClear(0x0100); glDisable(0x0B71);
+    glBindVertexArray(g_lab_vao);
+    glUseProgram(g_lab_bg);
+    {   /* the room */
+        glUniform4f(lu_bg[0], eye[0], eye[1], eye[2], 1); glUniform4f(lu_bg[1], fw[0], fw[1], fw[2], 0); glUniform4f(lu_bg[2], rt[0], rt[1], rt[2], 0); glUniform4f(lu_bg[3], up[0], up[1], up[2], 0);
+        glUniform4f(lu_bg[4], fy, asp, 0, 0); glUniform4fv(lu_bg[5], 4, pc); glUniform4fv(lu_bg[6], 4, pp); glUniform1f(lu_bg[7], tm);
+        glDrawArrays(5, 0, 4);
+        glEnable(0x0B71); glDepthFunc(0x0203);
+        glUseProgram(g_lab_mesh); glUniform4fv(lu_m[0], 1, R0); glUniform4fv(lu_m[1], 1, R1); glUniform4fv(lu_m[2], 1, R2); glUniform4fv(lu_m[3], 1, R3);
+        glUniform4f(lu_m[9], eye[0], eye[1], eye[2], 1); glUniform1f(lu_m[10], tm); glUniform1i(lu_m[7], 0); glActiveTexture(0x84C0);
+        /* podiums */
+        glUniform1i(lu_m[11], 1); glUniform1f(lu_m[6], 0); lab_attr(g_lab_pod, 0, 0, 24, 0);
+        for (int s = 0; s < 4; s++) { glUniform4f(lu_m[4], PX[s], PZ[s], 0, 1); glUniform4f(lu_m[5], 0, 100, 0, 0); glUniform4fv(lu_m[8], 1, pc + s * 4); glDrawArrays(4, 0, g_lab_npod); }
+        /* characters */
+        glUniform1i(lu_m[11], 0);
+        for (int s = 0; s < 4; s++) { if (pchar[s] < 0) continue;
+            /* the gun shown, and the pose of its game slot (Dec 8, user: Hawk held her rifle like a pistol - her slot 1 is the pistol) */
+            static const int defgun[4] = {10, 7, 10, 14};   /* Tex Confed LZR-23, Brutus Feral Cutter, Hawk Confed LZR-23 (her rifle is shown as primary), Flint L-Shot-50 */
+            int gi = defgun[pchar[s]], row = 0, ed = s == 0 && g_r->ui[21] == (u32)pchar[s];
+            if (ed && g_r->ui[23] < 27) gi = (int)g_r->ui[23];
+            if (ed && g_r->ui[20] && (s32)(now - g_r->ui[20]) < 400 && g_r->ui[22] == 1 && g_r->ui[24] < 27) { gi = (int)g_r->ui[24]; row = 1; }   /* EDIT CLASS on SECONDARY: hold that one */
+            int slot = pchar[s] == 2 ? row ^ 1 : row, ci = pchar[s] + (slot ? 4 : 0);
+            if (!g_lc[ci].state) lab_load(ci); if (g_lc[ci].state != 1) ci = pchar[s];
+            LabChar *c = &g_lc[ci]; if (c->state != 1) continue;
+            f32 e = (now - st0[s]) / 1000.0f, rv = e < 1.4f ? e / 1.4f : 1.0f; rv = rv * rv * (3 - 2 * rv);
+            f32 holo = e < 1.2f ? 1.0f : e < 2.2f ? 1.0f - (e - 1.2f) : 0.0f;
+            f32 ft = tm * c->fps; u32 fa = (u32)ft % c->nfr, fb = (fa + 1) % c->nfr; f32 lf = ft - (f32)(u32)ft;
+            f32 sc = c->height > 2.05f ? 1.85f / c->height : 1.0f;   /* a model taller than 2 m carries something above the head */
+            f32 yaw = s == 0 ? 0.35f * lab_sin(tm * 0.45f) : (PX[s] < 0 ? 0.35f : PX[s] > 0 ? -0.35f : 0.0f);
+            glUniform4f(lu_m[4], PX[s], PZ[s], yaw, sc); glUniform4f(lu_m[5], 0.26f, 0.26f - 0.15f + rv * (c->height * sc + 0.3f), holo, 0); glUniform1f(lu_m[6], lf);
+            lab_attr(c->vf, fa * c->nv * 16, fb * c->nv * 16, 16, c->vu); glBindBuffer(0x8893, c->ib);
+            for (u32 i = 0; i < c->nprim; i++) { if (c->prim[i][0] < c->ntex) glBindTexture(0x0DE1, c->tex[c->prim[i][0]]); glDrawElements(4, c->prim[i][2], 0x1405, (void *)(c->prim[i][1] * 4)); }
+            lab_guns(); lab_gun_draw(s, c, gi, fa, fb, lf); }
+        /* beams while spawning */
+        glEnable(0x0BE2); glBlendFunc(1, 1); glDepthMask(0); glUniform1i(lu_m[11], 2); glUniform1f(lu_m[6], 0); lab_attr(g_lab_beam, 0, 0, 24, 0);
+        for (int s = 0; s < 4; s++) { if (pchar[s] < 0) continue; f32 e = (now - st0[s]) / 1000.0f; if (e > 2.2f) continue;
+            f32 a = e < 0.25f ? e / 0.25f : e < 1.4f ? 1.0f : 1.0f - (e - 1.4f) / 0.8f; f32 cc[4] = {0.35f, 0.8f, 1.0f, a * 0.9f};
+            glUniform4f(lu_m[4], PX[s], PZ[s], 0, 1); glUniform4f(lu_m[5], 0.26f, 100, 0, 0); glUniform4fv(lu_m[8], 1, cc); glDrawArrays(4, 0, g_lab_nbeam); }
+        glDepthMask(1); glDisable(0x0BE2); glDisable(0x0B71); }
+    glBindBuffer(0x8893, 0);
+    /* onto the screen, edges faded into the panel */
+    glBindFramebuffer(0x8D40, 0); glViewport(0, 0, cw, ch); glUseProgram(g_lab_comp); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, g_lab_col); glUniform1i(lu_c[1], 0);
+    glUniform4f(lu_c[0], (f32)X0 / cw * 2 - 1, (f32)Y0 / ch * 2 - 1, (f32)(X0 + w) / cw * 2 - 1, (f32)(Y0 + h) / ch * 2 - 1);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+
+/* Dec 7: the lobby roster (input.c lobby_feed: RING ui[16] = tick | 1 while the lobby is open, 8 words a player from ui[32]). It sits in the
+   right part of the game's own blue lobby panel (the Xbox consoles are moved off the screen by kbmenu_patch.py): SQUAD, four slots - a
+   joined player's card (name, character, HOST / YOU, READY green or NOT READY amber; ready = the game's Accept), an empty one "Searching
+   for players..." until someone joins - and "N of M ready" under them. */
+#define RO_BX 426.0f
+#define RO_BY 24.0f
+#define RO_BW 204.0f
+#define RO_BH 378.0f
+static void ro_fill(u8 *px, s32 W, s32 H, s32 x0, s32 y0, s32 x1, s32 y1, f32 r, f32 g, f32 b, f32 a) {   /* blend a rectangle over RGBA bytes */
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > W) x1 = W; if (y1 > H) y1 = H;
+    for (s32 y = y0; y < y1; y++) for (s32 x = x0; x < x1; x++) { u8 *q = px + (y * W + x) * 4; f32 da = q[3] / 255.0f, oa = a + da * (1 - a); if (oa <= 0) continue;
+        q[0] = (u8)((r * a + q[0] / 255.0f * da * (1 - a)) / oa * 255); q[1] = (u8)((g * a + q[1] / 255.0f * da * (1 - a)) / oa * 255); q[2] = (u8)((b * a + q[2] / 255.0f * da * (1 - a)) / oa * 255); q[3] = (u8)(oa * 255); } }
+static void ro_box(u8 *px, s32 W, s32 H, s32 x0, s32 y0, s32 x1, s32 y1, f32 r, f32 g, f32 b, f32 a) {   /* a 1 px outline */
+    ro_fill(px, W, H, x0, y0, x1, y0 + 1, r, g, b, a); ro_fill(px, W, H, x0, y1 - 1, x1, y1, r, g, b, a);
+    ro_fill(px, W, H, x0, y0 + 1, x0 + 1, y1 - 1, r, g, b, a); ro_fill(px, W, H, x1 - 1, y0 + 1, x1, y1 - 1, r, g, b, a); }
+typedef struct { s32 x0, y0, x1, y1; f32 r, g, b; } RoInk;
+static void ro_text(void *dc, void *font, RoInk *ink, int *ni, s32 x, s32 y, s32 h, const char *t, f32 r, f32 g, f32 b) {
+    int n = 0; while (t[n]) n++; SelectObject(dc, font); TextOutA(dc, x, y, t, n);
+    if (*ni < 24) { RoInk *k = ink + (*ni)++; k->x0 = x - 2; k->y0 = y - 1; k->x1 = 100000; k->y1 = y + h + 2; k->r = r; k->g = g; k->b = b; } }
+/* Dec 15 (user: "show button options for controllers too"): a row of controller buttons with their words, under the keyboard's row while a controller is connected
+   (also before it is touched). ro_pad puts the words down and notes the icon, ro_pad_blit draws the icons into the finished panel. */
+typedef struct { s32 x, y; u32 b; } RoPad;
+static s32 ro_pad(void *dc, void *font, RoInk *ink, int *ni, RoPad *pd, int *np, s32 x, s32 y, s32 h, s32 ic, u32 b, const char *t) {
+    if (*np < 8) { RoPad *p = pd + (*np)++; p->x = x; p->y = y + h / 2 - ic / 2 + 1; p->b = b; } x += ic + ic / 5; if (!t) return x;
+    ro_text(dc, font, ink, ni, x, y, h, t, 0.62f, 0.82f, 1.0f); s32 sz[2] = {0, 0}; int n = 0; while (t[n]) n++; GetTextExtentPoint32A(dc, t, n, sz); return x + sz[0] + ic * 3 / 5; }
+static void ro_pad_blit(u8 *px, s32 W, s32 H, const RoPad *pd, int np, s32 ic) {
+    static u32 c[96 * 96]; if (ic > 96 || ic < 6) return; g_pps = g_r->ui[220] == 2;
+    for (int i = 0; i < np; i++) { padcap(c, (u32)ic, (u32)ic, (u32)ic, pd[i].b);
+        for (s32 y = 0; y < ic; y++) for (s32 x = 0; x < ic; x++) { s32 X = pd[i].x + x, Y = pd[i].y + y; u32 v = c[y * ic + x]; f32 a = (v >> 24) / 255.0f; if (a <= 0 || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+            u8 *q = px + (Y * W + X) * 4; for (int k = 0; k < 3; k++) q[k] = (u8)((v >> (16 - k * 8) & 255) * a + q[k] * (1 - a)); q[3] = (u8)(255 * a + q[3] * (1 - a)); } } }
+static void roster_draw(s32 cw, s32 ch) {
+    static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *fbig, *fmid, *fsmall;
+    if (!g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[16]; if (!t0 || (s32)(GetTickCount() - t0) > 400) return; if (g_r->ui[18] && g_r->ui[18] != 0xE3366B5Du && !lobby_join()) return;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f;
+    f32 X0 = g_scr[0] + RO_BX * sx, Y1 = g_scr[1] + g_scr[3] - RO_BY * sy;
+    s32 w = (s32)(RO_BW * sx + 0.5f), h = (s32)(RO_BH * sy + 0.5f); if (w < 60 || h < 40 || w > 4000 || h > 3000) return;
+    if (w != W || h != H) {
+        if (dc) DeleteDC(dc); if (fbig) DeleteObject(fbig); if (fmid) DeleteObject(fmid); if (fsmall) DeleteObject(fsmall); if (bm) DeleteObject(bm);
+        W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0);
+        fbig = CreateFontA(-(s32)(18 * sy), 0, 0, 0, 800, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); fmid = CreateFontA(-(s32)(15 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4, 0, "Arial");
+        fsmall = CreateFontA(-(s32)(11 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4, 0, "Arial");
+        if (bm) SelectObject(dc, bm); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
+        if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
+    if (!bits || !px) return;
+    int slot[4], ns = 0; u32 nready = 0, njoined = 0;
+    for (int i = 0; i < 8; i++) { u32 f = g_r->ui[32 + i * 8]; if (!(f & 1)) continue; njoined++; if (f & 0x20) nready++; if (ns < 4) slot[ns++] = i; }
+    u32 phase = ns < 4 ? GetTickCount() / 450 % 4 : 0;
+    u32 pkind = g_r->ui[220], sg = 7 + pkind * 5501 + phase * 977 + g_r->ui[19] * 7919 + g_r->ui[101] * 104729; for (int i = 0; i < 64; i++) sg = sg * 31 + g_r->ui[32 + i];   /* ui[19]: the hero prompt (input.c class_screen) */
+    if (!tex) { glGenTextures(1, &tex); sig = 0; }
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
+    if (sg != sig) { sig = sg;
+        static const char *const cn[5] = {"Tex", "Brutus", "Hawk", "Flint", "Choosing..."};
+        RoPad pd[8]; int np = 0; s32 ic = (s32)(14 * sy); RoInk ink[24]; int ni = 0; s32 namew[4] = {0, 0, 0, 0};
+        for (s32 i = 0; i < W * H; i++) bits[i] = 0;
+        s32 top = (s32)(40 * sy), cardh = (s32)(64 * sy), gap = (s32)(9 * sy), pad = (s32)(10 * sx), tx = pad + (s32)(12 * sx);
+        ro_text(dc, fbig, ink, &ni, pad, (s32)(10 * sy), (s32)(18 * sy), "SQUAD", 0.80f, 0.93f, 1.0f);
+        for (int r = 0; r < 4; r++) { s32 y = top + r * (cardh + gap);
+            if (r >= ns) { char t[32] = "Searching for players"; int q = 21; for (u32 k = 0; k < phase; k++) t[q++] = '.'; t[q] = 0;
+                ro_text(dc, fsmall, ink, &ni, tx, y + (cardh - (s32)(11 * sy)) / 2, (s32)(11 * sy), t, 0.55f, 0.72f, 0.90f); continue; }
+            u32 *pw = g_r->ui + 32 + slot[r] * 8;
+            char nm[17]; for (int k = 0; k < 16; k++) nm[k] = (char)(pw[3 + k / 4] >> (k % 4 * 8)); nm[16] = 0;
+            ro_text(dc, fmid, ink, &ni, tx, y + (s32)(8 * sy), (s32)(15 * sy), nm, 1.0f, 1.0f, 1.0f); { s32 sz[2] = {0, 0}; int nl = 0; while (nm[nl]) nl++; GetTextExtentPoint32A(dc, nm, nl, sz); namew[r] = sz[0]; }
+            char sub[48]; int q = 0; const char *c = cn[pw[2] < 4 ? pw[2] : 4]; while (*c) sub[q++] = *c++;
+            if (pw[0] & 0x200) { const char *h2 = "  |  HOST"; while (*h2) sub[q++] = *h2++; }
+            if (pw[0] & 0x100) { const char *h2 = "  |  YOU"; while (*h2) sub[q++] = *h2++; }
+            sub[q] = 0; ro_text(dc, fsmall, ink, &ni, tx, y + (s32)(28 * sy), (s32)(11 * sy), sub, 0.62f, 0.82f, 1.0f);
+            int rd = (pw[0] & 0x20) != 0;
+            ro_text(dc, fsmall, ink, &ni, tx, y + (s32)(44 * sy), (s32)(11 * sy), rd ? "READY" : "NOT READY", rd ? 0.45f : 1.0f, rd ? 1.0f : 0.76f, rd ? 0.50f : 0.22f); }
+        { char f[32]; int q = 0; f[q++] = (char)('0' + nready); const char *a2 = " of "; while (*a2) f[q++] = *a2++; f[q++] = (char)('0' + njoined); a2 = " ready"; while (*a2) f[q++] = *a2++; f[q] = 0;
+          u32 hp = g_r->ui[19]; int fl = (hp & 0x100) != 0; s32 yc = H - (s32)((pkind ? 52 : 40) * sy);   /* Dec 9: ready waits for a hero (fl: a ready press was just held back); the prompt takes the count's line */
+          if (g_r->ui[101]) ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), "Everyone is ready - starting...", 0.45f, 1.0f, 0.50f);
+          else if ((hp & 4) && njoined == 1 && solo_on()) ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), "Press S to start alone", 0.45f, 1.0f, 0.50f);
+          else if (!(hp & 3)) ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), f, 0.80f, 0.93f, 1.0f);
+          else ro_text(dc, fsmall, ink, &ni, pad, yc, (s32)(11 * sy), (hp & 3) == 2 ? "Hero taken - pick another" : "Pick a hero to ready up",
+                              1.0f, fl ? 0.35f : 0.76f, fl ? 0.30f : 0.22f);
+          ro_text(dc, fsmall, ink, &ni, pad, H - (s32)((pkind ? 36 : 24) * sy), (s32)(11 * sy), hp & 4 ? "Enter: not ready   H: hero   C: loadout" : "H: hero   C: edit loadout   Enter: ready", 0.62f, 0.82f, 1.0f);
+          if (pkind) { s32 x = pad, y = H - (s32)(19 * sy), th = (s32)(11 * sy); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 3, "Hero"); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 2, "Loadout"); ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 0, hp & 4 ? "Not ready" : "Ready"); } }
+        GdiFlush();
+        for (s32 i = 0; i < W * H * 4; i++) px[i] = 0;
+        ro_fill(px, W, H, 0, 0, W, H, 0.015f, 0.04f, 0.09f, 0.88f);                                           /* the panel */
+        ro_box(px, W, H, 0, 0, W, H, 0.35f, 0.65f, 0.95f, 0.55f); ro_fill(px, W, H, 0, 0, W, (s32)(2 * sy) + 1, 0.35f, 0.75f, 1.0f, 1.0f);   /* its edge, a bright top */
+        ro_fill(px, W, H, pad, (s32)(33 * sy), W - pad, (s32)(33 * sy) + (s32)(1.5f * sy) + 1, 0.45f, 0.75f, 1.0f, 0.8f);   /* under SQUAD */
+        for (int r = 0; r < 4; r++) { s32 y = top + r * (cardh + gap);
+            if (r >= ns) { ro_fill(px, W, H, pad, y, W - pad, y + cardh, 0.02f, 0.07f, 0.20f, 0.45f); ro_box(px, W, H, pad, y, W - pad, y + cardh, 0.40f, 0.60f, 0.85f, 0.35f); continue; }
+            u32 f = g_r->ui[32 + slot[r] * 8]; int rd = (f & 0x20) != 0, me = (f & 0x100) != 0;
+            ro_fill(px, W, H, pad, y, W - pad, y + cardh, 0.04f, me ? 0.22f : 0.16f, me ? 0.50f : 0.40f, 0.78f);
+            ro_box(px, W, H, pad, y, W - pad, y + cardh, 0.50f, 0.80f, 1.0f, me ? 0.9f : 0.6f);
+            ro_fill(px, W, H, pad + 1, y + 1, pad + (s32)(4 * sx) + 1, y + cardh - 1, rd ? 0.25f : 0.95f, rd ? 0.85f : 0.65f, rd ? 0.35f : 0.15f, 1.0f);
+            if (rd) {   /* Dec 14 (user): a green check mark beside the gamer tag; two thick lines, smooth edges */
+                f32 sz = 15 * sy, cx = tx + namew[r] + 7 * sx, cy = y + 8 * sy; if (cx + sz > W - pad - 2) cx = W - pad - 2 - sz;
+                f32 ax = cx + 0.10f * sz, ay = cy + 0.55f * sz, bx = cx + 0.38f * sz, by = cy + 0.85f * sz, ex = cx + 0.95f * sz, ey = cy + 0.15f * sz, th = 0.11f * sz;
+                for (s32 yy = (s32)cy - 2; yy < (s32)(cy + sz) + 3; yy++) for (s32 xx = (s32)cx - 2; xx < (s32)(cx + sz) + 3; xx++) { f32 d2 = 1e9f;
+                    for (int k = 0; k < 2; k++) { f32 x0 = k ? bx : ax, y0 = k ? by : ay, vx = (k ? ex : bx) - x0, vy = (k ? ey : by) - y0, q = ((xx + 0.5f - x0) * vx + (yy + 0.5f - y0) * vy) / (vx * vx + vy * vy); if (q < 0) q = 0; if (q > 1) q = 1;
+                        f32 dx = xx + 0.5f - x0 - q * vx, dy = yy + 0.5f - y0 - q * vy, dd = dx * dx + dy * dy; if (dd < d2) d2 = dd; }
+                    f32 al = th + 0.5f - ms_sqrt(d2); if (al > 1) al = 1; if (al > 0) ro_fill(px, W, H, xx, yy, xx + 1, yy + 1, 0.25f, 1.0f, 0.35f, al); } } }
+        for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {   /* the text, coloured by line */
+            u32 c = bits[y * W + x] >> 8 & 255; if (!c) continue; f32 k = c / 255.0f, r = 1, g = 1, b = 1;
+            for (int j = 0; j < ni; j++) if (y >= ink[j].y0 && y < ink[j].y1 && x >= ink[j].x0) { r = ink[j].r; g = ink[j].g; b = ink[j].b; break; }
+            u8 *q = px + (y * W + x) * 4; f32 da = q[3] / 255.0f;
+            q[0] = (u8)((r * k + q[0] / 255.0f * (1 - k)) * 255); q[1] = (u8)((g * k + q[1] / 255.0f * (1 - k)) * 255); q[2] = (u8)((b * k + q[2] / 255.0f * (1 - k)) * 255); q[3] = (u8)((k + da * (1 - k)) * 255); }
+        ro_pad_blit(px, W, H, pd, np, ic);
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, px); }
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
+    X0 = (f32)(s32)X0; Y1 = (f32)(s32)Y1;
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+
+/* Dec 8: the EDIT CLASS panel over the lab (input.c class_screen: RING ui[20] = tick | 1 while open, ui[21] hero, ui[22] selected slot,
+   ui[23] / ui[24] the two weapons, ui[25] online). */
+/* Dec 8 (user): the PROFILES screen's "R  Rename" hint, beside the game's Select / Back hints (RING ui[39] = tick while that screen is open) */
+static void rn_hint_draw(s32 cw, s32 ch) {
+    if (!g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[39]; if (!t0 || (s32)(GetTickCount() - t0) > 400) return;
+    static GLuint prog, tex; static GLint u_r, u_t; static s32 built_h, TW, TH; static void *dc, *bm, *font; static u32 *bits;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f;
+    if (built_h != g_scr[3]) { built_h = g_scr[3];
+        /* Dec 8 (user): an R key cap like the game's Esc / E icons (15x16 game px), then "Rename"; where the game's "New Profile" hint was (312, 410) */
+        const char *txt = "Rename"; int L = 6; s32 fh = (s32)(17 * sy); if (fh < 10) fh = 10; s32 KW = (s32)(15 * sx + 0.5f), KH = (s32)(16 * sy + 0.5f), GAP = (s32)(4 * sx + 0.5f);
+        if (!dc) dc = CreateCompatibleDC(0); if (font) DeleteObject(font); font = CreateFontA(-fh, 0, 0, 0, 800, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); SelectObject(dc, font);
+        s32 sz[2] = {0, 0}; GetTextExtentPoint32A(dc, txt, L, sz); TW = KW + GAP + sz[0] + 4; TH = (sz[1] > KH ? sz[1] : KH) + 4;
+        if (bm) DeleteObject(bm); PF_BMIH bi = {sizeof bi, TW, -TH, 1, 32, 0, 0, 0, 0, 0, 0}; bits = 0; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (!bm || !bits) return;
+        SelectObject(dc, bm); for (s32 i = 0; i < TW * TH; i++) bits[i] = 0; SetBkMode(dc, 1); SetTextColor(dc, 0x00FFFFFF); TextOutA(dc, KW + GAP, (TH - sz[1]) / 2, txt, L); GdiFlush();
+        for (s32 i = 0; i < TW * TH; i++) { u32 c = bits[i] & 0xFF; bits[i] = c << 24 | 0x8F << 16 | 0xD4 << 8 | 0xFF; }   /* the game's hint blue (BGRA) */
+        { char kb[8]; keycap(bits + ((TH - KH) / 2) * TW, (u32)TW, (u32)KW, (u32)KH, key_cap(0x52, kb)); }
+        if (!tex) { glGenTextures(1, &tex); glBindTexture(0x0DE1, tex); glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F); }
+        glBindTexture(0x0DE1, tex); glTexImage2D(0x0DE1, 0, 0x8058, TW, TH, 0, 0x80E1, 0x1401, bits); }
+    if (!tex || TW <= 0) return;
+    f32 X0 = (f32)(s32)(g_scr[0] + 312.0f * sx), Y1 = (f32)(s32)(g_scr[1] + g_scr[3] - 408.0f * sy);
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex); glUniform1i(u_t, 0);
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - TH) / ch * 2.0f - 1.0f, (X0 + TW) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+static void class_draw(s32 cw, s32 ch) {
+    static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static u8 *px; static void *dc, *bm, *fbig, *fmid, *fsmall;
+    if (!g_r || g_scr[2] <= 0 || g_scr[3] <= 0) return; u32 t0 = g_r->ui[20], tp = g_r->ui[27], tr = g_r->ui[28]; int pk = tp && (s32)(GetTickCount() - tp) < 400, rn = tr && (s32)(GetTickCount() - tr) < 400;   /* rn: RENAME PROFILE (input.c rn_screen) */
+    if (rn) pk = 0; if (!pk && !rn && (!t0 || (s32)(GetTickCount() - t0) > 400)) return;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f;
+    f32 X0 = g_scr[0] + 24.0f * sx, Y1 = g_scr[1] + g_scr[3] - 268.0f * sy;
+    s32 w = (s32)(372 * sx + 0.5f), h = (s32)(126 * sy + 0.5f); if (w < 60 || h < 40 || w > 4000 || h > 3000) return;
+    if (w != W || h != H) {
+        if (dc) DeleteDC(dc); if (fbig) DeleteObject(fbig); if (fmid) DeleteObject(fmid); if (fsmall) DeleteObject(fsmall); if (bm) DeleteObject(bm);
+        W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0);
+        fbig = CreateFontA(-(s32)(16 * sy), 0, 0, 0, 800, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); fmid = CreateFontA(-(s32)(14 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4, 0, "Arial");
+        fsmall = CreateFontA(-(s32)(11 * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4, 0, "Arial");
+        if (bm) SelectObject(dc, bm); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF);
+        if (px) VirtualFree(px, 0, 0x8000); px = VirtualAlloc(0, (u32)w * (u32)h * 4, 0x3000, 4); }
+    if (!bits || !px) return;
+    u32 hero = g_r->ui[21] & 3, sel = g_r->ui[22] & 1, wa = g_r->ui[23], wb = g_r->ui[24], onl = g_r->ui[25];
+    u32 pkind = g_r->ui[220], sg = 11 + pkind * 5501 + hero * 7 + sel * 131 + wa * 1009 + wb * 30011 + onl * 7 + (u32)pk * 900001;
+    char rold[17], rnew[17]; u32 rinfo = g_r->ui[29]; for (int i = 0; i < 16; i++) { rold[i] = (char)(g_r->ui[30 + i / 4] >> (i % 4 * 8)); rnew[i] = (char)(g_r->ui[34 + i / 4] >> (i % 4 * 8)); } rold[16] = rnew[16] = 0;
+    if (rn) { sg = 77 + rinfo * 31; for (int i = 0; i < 16; i++) sg = sg * 131 + (u8)rold[i] * 7 + (u8)rnew[i]; sg = (sg | 1) + ((GetTickCount() / 400) & 1) * 2; }
+    if (!tex) { glGenTextures(1, &tex); sig = 0; }
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
+    if (sg != sig) { sig = sg;
+        static const char *const hn[4] = {"TEX", "BRUTUS", "HAWK", "FLINT"};
+        static const char *const wn[27] = {"MNR-7 Bio", "Confed LZR-10", "Saryl-23", "Jax-iP", "Foley 356 Tact", "Kman Auto", "A10 Bioreactive", "Feral Cutter", "Ion Beamer", "iKhan-GPL", "Confed LZR-23", "Saryl-45", "Rail RVR", "Jax-iR", "L-Shot-50", "Bower 20", "MK-ASLT", "L-Shot-75", "A50 Bioreactive", "Confed LZR-50", "Sweeper V", "Saryl-99", "Rail CLVR", "Jax-iC", "RVG50 Minigun", "PU Cutter", "Therm Sweeper"};
+        static u32 trz; static int rz; if (GetTickCount() - trz > 2000) { trz = GetTickCount(); rz = GetFileAttributesA("razorback.txt") != 0xFFFFFFFF; }   /* the Razorback replaces the MK-ASLT */
+        RoPad pd[8]; int np = 0; s32 ic = (s32)(14 * sy); RoInk ink[24]; int ni = 0; for (s32 i = 0; i < W * H; i++) bits[i] = 0;
+        s32 pad = (s32)(12 * sx), rowh = (s32)(26 * sy), r0 = (s32)(32 * sy);
+        char t[48] = "EDIT LOADOUT  -  "; int q = 17; if (pk) { const char *h0 = "CHOOSE HERO  -  < "; q = 0; while (*h0) t[q++] = *h0++; } for (const char *c = hn[hero]; *c; c++) t[q++] = *c; if (pk) { t[q++] = ' '; t[q++] = '>'; } t[q] = 0;
+        if (rn) { q = 0; const char *h0 = "RENAME PROFILE"; while (*h0) t[q++] = *h0++; t[q] = 0; }
+        ro_text(dc, fbig, ink, &ni, pad, (s32)(7 * sy), (s32)(16 * sy), t, 0.80f, 0.93f, 1.0f);
+        if (rn) { char v[40]; int j = 0; const char *a = "<   "; if ((rinfo >> 8 & 255) > 1) while (*a) v[j++] = *a++; for (const char *c = rold; *c; c++) v[j++] = *c; a = "   >"; if ((rinfo >> 8 & 255) > 1) while (*a) v[j++] = *a++; v[j] = 0;
+            char v2[24]; j = 0; for (const char *c = rnew; *c; c++) v2[j++] = *c; if ((GetTickCount() / 400) & 1) v2[j++] = '_'; v2[j] = 0;
+            for (int r = 0; r < 2; r++) { s32 y = r0 + r * (rowh + (s32)(4 * sy));
+                ro_text(dc, fsmall, ink, &ni, pad + (s32)(6 * sx), y + (s32)(7 * sy), (s32)(11 * sy), r ? "NEW NAME" : "PROFILE", 0.62f, 0.82f, 1.0f);
+                ro_text(dc, fmid, ink, &ni, pad + (s32)(110 * sx), y + (s32)(5 * sy), (s32)(14 * sy), r ? v2 : v, 1.0f, 1.0f, 1.0f); } }
+        else if (pk) { static const char *const carry[4][2] = {{"Rifle or cannon", "Rifle or cannon"}, {"Rifle", "Rifle or cannon"}, {"Rifle", "Pistol"}, {"Rifle", "Pistol"}};
+            for (int r = 0; r < 2; r++) { s32 y = r0 + r * (rowh + (s32)(4 * sy));
+                ro_text(dc, fsmall, ink, &ni, pad + (s32)(6 * sx), y + (s32)(7 * sy), (s32)(11 * sy), r ? "SECONDARY" : "PRIMARY", 0.62f, 0.82f, 1.0f);
+                ro_text(dc, fmid, ink, &ni, pad + (s32)(110 * sx), y + (s32)(5 * sy), (s32)(14 * sy), carry[hero][r], 0.85f, 0.9f, 1.0f); } }
+        else for (int r = 0; r < 2; r++) { s32 y = r0 + r * (rowh + (s32)(4 * sy));
+            ro_text(dc, fsmall, ink, &ni, pad + (s32)(6 * sx), y + (s32)(7 * sy), (s32)(11 * sy), r ? "SECONDARY" : "PRIMARY", 0.62f, 0.82f, 1.0f);
+            u32 k = r ? wb : wa; char wt[40]; int j = 0; const char *a = "<   "; while (*a) wt[j++] = *a++; for (const char *c = k == 16 && rz ? "Razorback" : k < 27 ? wn[k] : "?"; *c; c++) wt[j++] = *c; a = "   >"; while (*a) wt[j++] = *a++; wt[j] = 0;
+            ro_text(dc, fmid, ink, &ni, pad + (s32)(110 * sx), y + (s32)(5 * sy), (s32)(14 * sy), wt, r == (int)sel ? 1.0f : 0.85f, r == (int)sel ? 1.0f : 0.9f, 1.0f); }
+        if (pkind && !rn) { s32 x = pad, y = H - (s32)(18 * sy), th = (s32)(11 * sy);
+            x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, pk ? 12 : 10, 0); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, pk ? 13 : 11, pk ? "Switch hero" : "Slot");
+            if (!pk) { x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 12, 0); x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 13, "Weapon"); }
+            x = ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 0, pk ? "Confirm" : "Done"); if (pk) ro_pad(dc, fsmall, ink, &ni, pd, &np, x, y, th, ic, 1, "Cancel"); }
+        ro_text(dc, fsmall, ink, &ni, pad, H - (s32)((pkind && !rn ? 34 : 18) * sy), (s32)(11 * sy), rn ? ((rinfo >> 16 & 255) == 1 ? "That name is already used - type another" : (rinfo >> 16 & 255) == 2 ? "Type a name first" : "Left/Right: profile    Enter: save    Esc: cancel") : pk ? "A/D: switch hero        Space: confirm        Esc: cancel" : onl ? "Online: not sent to other players yet - usual weapons" : "Up/Down: slot    Left/Right: weapon    C: done",
+            onl ? 1.0f : 0.62f, onl ? 0.76f : 0.82f, onl ? 0.22f : 1.0f);
+        GdiFlush();
+        for (s32 i = 0; i < W * H * 4; i++) px[i] = 0;
+        ro_fill(px, W, H, 0, 0, W, H, 0.015f, 0.04f, 0.09f, 0.90f); ro_box(px, W, H, 0, 0, W, H, 0.35f, 0.65f, 0.95f, 0.6f); ro_fill(px, W, H, 0, 0, W, (s32)(2 * sy) + 1, 0.35f, 0.75f, 1.0f, 1.0f);
+        for (int r = 0; r < 2; r++) { s32 y = r0 + r * (rowh + (s32)(4 * sy)); int on = rn ? r == 1 : !pk && r == (int)sel;
+            ro_fill(px, W, H, pad, y, W - pad, y + rowh, 0.04f, on ? 0.22f : 0.12f, on ? 0.50f : 0.28f, on ? 0.85f : 0.6f); if (on) ro_box(px, W, H, pad, y, W - pad, y + rowh, 0.5f, 0.8f, 1.0f, 0.9f); }
+        for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) {
+            u32 c = bits[y * W + x] >> 8 & 255; if (!c) continue; f32 k = c / 255.0f, r = 1, g = 1, b = 1;
+            for (int j = 0; j < ni; j++) if (y >= ink[j].y0 && y < ink[j].y1 && x >= ink[j].x0) { r = ink[j].r; g = ink[j].g; b = ink[j].b; }
+            u8 *q2 = px + (y * W + x) * 4; f32 da = q2[3] / 255.0f;
+            q2[0] = (u8)((r * k + q2[0] / 255.0f * (1 - k)) * 255); q2[1] = (u8)((g * k + q2[1] / 255.0f * (1 - k)) * 255); q2[2] = (u8)((b * k + q2[2] / 255.0f * (1 - k)) * 255); q2[3] = (u8)((k + da * (1 - k)) * 255); }
+        ro_pad_blit(px, W, H, pd, np, ic);
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x1908, 0x1401, px); }
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
+    X0 = (f32)(s32)X0; Y1 = (f32)(s32)Y1;
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+
+/* ---- Dec 15: the update box of the menus (update.h, input.c upd_poll): ui[237] = tick while a menu shows it, ui[232] 1 newest / 2 newer one there / 3 could not ask,
+   ui[234..235] its number; a click on the green button counts up ui[236]; ui[238] 1 = the game is closing for it, 2 = not an installed copy. */
+#include "version.h"
+#define UP_BX 474.0f
+#define UP_BY 18.0f
+#define UP_BW 148.0f
+#define UP_BH 46.0f
+static int g_upd_hover;
+static int upd_shown(void) { u32 t = g_r ? g_r->ui[237] : 0; return t && (s32)(GetTickCount() - t) < 400; }
+int gl_upd_mouse(u32 m, s32 cx, s32 cy) {   /* 1 = the arrow is on the button */
+    if (!upd_shown() || g_present_movie || g_scr[2] <= 0 || g_scr[3] <= 0) { g_upd_hover = 0; return 0; }
+    f32 x = (cx - g_scr[0]) * 640.0f / g_scr[2], y = (cy - (g_scr[5] - g_scr[1] - g_scr[3])) * 480.0f / g_scr[3];
+    int on = x >= UP_BX && x <= UP_BX + UP_BW && y >= UP_BY + 20 && y <= UP_BY + UP_BH; g_upd_hover = on; if (on && m == 0x0201 && g_r->ui[232] == 2) g_r->ui[236]++;
+    return on; }
+static void upd_draw(s32 cw, s32 ch) {
+    static GLuint prog, tex; static GLint u_r, u_t; static u32 sig; static s32 W, H; static u32 *bits; static void *dc, *bm, *fa, *fb;
+    if (!upd_shown() || g_scr[2] <= 0 || g_scr[3] <= 0) return;
+    if (!prog) {
+        GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = vec2(q.x, 1.0 - q.y); gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+        GLuint fs = compile(0x8B30, "#version 130\nuniform sampler2D t; in vec2 uv; out vec4 o;\nvoid main() { o = texture(t, uv); }\n");
+        if (!vs || !fs) { prog = 0xFFFFFFFF; return; }
+        prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs); glBindFragDataLocation(prog, 0, "o"); glLinkProgram(prog); u_r = glGetUniformLocation(prog, "r"); u_t = glGetUniformLocation(prog, "t"); }
+    if (prog == 0xFFFFFFFF) return;
+    f32 sy = g_scr[3] / 480.0f, sx = g_scr[2] / 640.0f; s32 w = (s32)(UP_BW * sx + 0.5f), h = (s32)(UP_BH * sy + 0.5f); if (w < 40 || h < 20 || w > 2000 || h > 1000) return;
+    if (w != W || h != H) { if (dc) DeleteDC(dc); if (fa) DeleteObject(fa); if (fb) DeleteObject(fb); if (bm) DeleteObject(bm);
+        W = w; H = h; sig = 0; bits = 0; dc = CreateCompatibleDC(0); PF_BMIH bi = {sizeof bi, w, -h, 1, 32, 0, 0, 0, 0, 0, 0}; bm = CreateDIBSection(dc, &bi, 0, (void **)&bits, 0, 0); if (bm) SelectObject(dc, bm);
+        fa = CreateFontA(-(s32)(11.5f * sy), 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); fb = CreateFontA(-(s32)(14 * sy), 0, 0, 0, 800, 0, 0, 0, 0, 0, 0, 4, 0, "Arial"); SetBkMode(dc, 1); SetTextColor(dc, 0xFFFFFF); }
+    if (!bits) return; u32 st = g_r->ui[232], bz = g_r->ui[238]; int hov = g_upd_hover && st == 2; if (!tex) { glGenTextures(1, &tex); sig = 0; }
+    u32 s = 1 + st * 7 + bz * 31 + (u32)hov * 101 + g_r->ui[234] * 13 + g_r->ui[235] * 17 + g_pctl * 1009 + g_pps * 2003; if (!s) s = 1;
+    glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex);
+    if (s != sig) { sig = s; char t[64]; int n = 0; const char *a = bz == 1 ? "Closing the game to update" : bz == 2 ? "Only in an installed copy" : st == 2 ? "Update available: v" : st == 1 ? "Up to date: v" : st == 3 ? "No update info: v" : "Checking: v"; while (*a) t[n++] = *a++;
+        if (!bz) { if (st == 2) for (int i = 0; i < 8; i++) { char c = (char)(g_r->ui[234 + i / 4] >> (i % 4 * 8)); if (c) t[n++] = c; } if (st != 2) for (a = BF_VER_STR; *a; a++) t[n++] = *a; }
+        const char *b = st == 2 && g_pctl ? (g_pps ? "UPDATE NOW (hold Share)" : "UPDATE NOW (hold View)") : "UPDATE NOW"; int L = 0; while (b[L]) L++;
+        for (s32 i = 0; i < W * H; i++) bits[i] = 0; s32 sz[2], by = (s32)(20 * sy);
+        SelectObject(dc, fa); GetTextExtentPoint32A(dc, t, n, sz); TextOutA(dc, (W - sz[0]) / 2, (by - sz[1]) / 2, t, n);
+        SelectObject(dc, st == 2 && g_pctl ? fa : fb); GetTextExtentPoint32A(dc, b, L, sz); TextOutA(dc, (W - sz[0]) / 2, by + (H - by - sz[1]) / 2, b, L); GdiFlush();
+        f32 R = 5 * sy; u32 fr = st == 2 ? (hov ? 48 : 30) : 84, fg = st == 2 ? (hov ? 190 : 158) : 88, fb_ = st == 2 ? (hov ? 84 : 62) : 94, ink = st == 2 ? 255 : 168;
+        for (s32 y = 0; y < H; y++) for (s32 x = 0; x < W; x++) { u32 c = bits[y * W + x] >> 8 & 255; u32 o;
+            if (y < by) { u32 bg = 130, al = bg + (255 - bg) * c / 255, v = 255 * c / 255, vr = st == 2 ? v * 150 / 255 : v * 200 / 255, vg = st == 2 ? v : v * 205 / 255, vb = st == 2 ? v * 165 / 255 : v * 212 / 255; o = al << 24 | vr << 16 | vg << 8 | vb; }   /* the line above: a dark strip */
+            else { f32 fx = x + 0.5f, fy = y - by + 0.5f, BH = (f32)(H - by), dx = fx < R ? R - fx : fx > W - R ? fx - (W - R) : 0, dy = fy < R ? R - fy : fy > BH - R ? fy - (BH - R) : 0, d = R - ms_sqrt(dx * dx + dy * dy) + 0.5f; u32 al = d <= 0 ? 0 : d >= 1 ? 255 : (u32)(d * 255);
+                f32 sh = 1.12f - 0.28f * fy / BH; u32 r = (u32)(fr * sh), g = (u32)(fg * sh), b2 = (u32)(fb_ * sh); r += (ink - r) * c / 255; g += (ink - g) * c / 255; b2 += (ink - b2) * c / 255; if (c == 0 && (r > 255 || g > 255)) { r &= 255; g = 255; } o = al << 24 | (r & 255) << 16 | (g > 255 ? 255 : g) << 8 | (b2 & 255); }
+            bits[y * W + x] = o; }
+        glTexParameteri(0x0DE1, 0x2800, 0x2601); glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2802, 0x812F); glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        glTexImage2D(0x0DE1, 0, 0x8058, W, H, 0, 0x80E1, 0x1401, bits); }
+    f32 X0 = (f32)(s32)(g_scr[0] + UP_BX * sx), Y1 = (f32)(s32)(g_scr[1] + g_scr[3] - UP_BY * sy);
+    glViewport(0, 0, cw, ch); glUseProgram(prog); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303); glUniform1i(u_t, 0);
+    glUniform4f(u_r, X0 / cw * 2.0f - 1.0f, (Y1 - H) / ch * 2.0f - 1.0f, (X0 + W) / cw * 2.0f - 1.0f, Y1 / ch * 2.0f - 1.0f);
+    glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; }
+static void win_shot(s32 cw, s32 ch) {   /* test: winshot.txt = F12 also writes the whole window, our own screens included, to win.bmp */
+    extern volatile int g_win_shot; if (!g_win_shot) return; g_win_shot = 0; if (GetFileAttributesA("winshot.txt") == 0xFFFFFFFF) return;
+    u32 st = ((u32)cw * 3 + 3) & ~3u, sz = st * (u32)ch; u8 *b = VirtualAlloc(0, sz, 0x3000, 4); if (!b) return; glBindFramebuffer(0x8CA8, 0); glBindBuffer(0x88EB, 0); glReadPixels(0, 0, cw, ch, 0x80E0 /* BGR */, 0x1401, b);
+    u8 hd[54]; zero(hd, 54); hd[0] = 'B'; hd[1] = 'M'; *(u32 *)(hd + 2) = 54 + sz; *(u32 *)(hd + 10) = 54; *(u32 *)(hd + 14) = 40; *(s32 *)(hd + 18) = cw; *(s32 *)(hd + 22) = ch; *(u16 *)(hd + 26) = 1; *(u16 *)(hd + 28) = 24; *(u32 *)(hd + 34) = sz;
+    HANDLE f = CreateFileA("win.bmp", 0x40000000, 0, 0, 2, 0x80, 0); if (f != (HANDLE)-1) { DWORD w; WriteFile(f, hd, 54, &w, 0); WriteFile(f, b, sz, &w, 0); CloseHandle(f); } VirtualFree(b, 0, 0x8000); }
 static void present_tex(GLuint tex, u32 w, u32 h) {
     static u32 tl, stretch, noaa; u32 now = GetTickCount(); if (now - tl > 1000) { tl = now; stretch = GetFileAttributesA("pillarbox.txt") != 0xFFFFFFFF; noaa = GetFileAttributesA("noaa.txt") != 0xFFFFFFFF; }
     if (!g_pprog) {
@@ -2054,6 +2805,26 @@ static void present_tex(GLuint tex, u32 w, u32 h) {
     glBindVertexArray(g_pvao); glDrawArrays(4, 0, 3); glBindVertexArray(g_vao); g_curp = 0;
     perf_draw(cw, ch);
     if (!g_present_movie) ms_draw(cw, ch);   /* Dec 2: the mouse sensitivity sliders */
+    if (!g_present_movie) gt_draw(cw, ch);   /* Dec 6: the gamer tag name box */
+    if (!g_present_movie) lab_draw(cw, ch);   /* Dec 7: the lobby's lab scene */
+    if (!g_present_movie) roster_draw(cw, ch);   /* Dec 7: the lobby roster */
+    if (!g_present_movie) rn_hint_draw(cw, ch);   /* Dec 8: R  Rename on the PROFILES screen */
+    if (!g_present_movie) class_draw(cw, ch);   /* Dec 8: the edit class panel */
+    if (!g_present_movie) tags_draw(cw, ch);   /* Dec 14: name tags over the other players */
+    if (!g_present_movie) upd_draw(cw, ch);   /* Dec 15: UPDATE NOW on the menus */
+    if (!g_present_movie) hint_draw(cw, ch);   /* Dec 6: the zoom hint */
+    win_shot(cw, ch);
+    if (!g_present_movie && g_r->pad[58] && (s32)(now - g_r->pad[58]) >= 0 && (s32)(now - g_r->pad[58]) < 300) {   /* Dec 6: Flint's special (single player) hides the reticle behind the lock box;
+            our own ring at the reticle (320, 192), its radius the shots' spread (pad[54]: 0.8 aiming .. 1.25 hip) */
+        static GLuint cp_; static GLint c_r, c_a;
+        if (!cp_) { GLuint vs = compile(0x8B31, "#version 130\nuniform vec4 r; out vec2 uv;\nvoid main() { vec2 q = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); uv = q * 2.0 - 1.0; gl_Position = vec4(mix(r.xy, r.zw, q), 0.0, 1.0); }\n");
+            GLuint fs = compile(0x8B30, "#version 130\nuniform vec4 a; in vec2 uv; out vec4 o;\nvoid main() { float d = length(uv) * a.y; float ring = 1.0 - smoothstep(0.6, 1.3, abs(d - a.x)); float dot_ = 1.0 - smoothstep(0.8, 1.6, d); float k = max(ring, dot_); float sh = 1.0 - smoothstep(1.2, 2.4, abs(d - a.x)); o = vec4(vec3(k), max(k, sh * 0.6) * a.z); }\n");
+            if (vs && fs) { cp_ = glCreateProgram(); glAttachShader(cp_, vs); glAttachShader(cp_, fs); glBindFragDataLocation(cp_, 0, "o"); glLinkProgram(cp_); c_r = glGetUniformLocation(cp_, "r"); c_a = glGetUniformLocation(cp_, "a"); } }
+        if (cp_) { f32 sc = g_r->pad[54] ? g_r->pad[54] / 1000.0f : 1.25f, hip = (sc - 0.8f) / 0.45f; if (hip < 0) hip = 0; if (hip > 1) hip = 1;
+            f32 k = dh / 480.0f, R = (18.0f * hip + 1.2f * (1.0f - hip)) * k; if (R < 4.0f * k) R = 4.0f * k; f32 half = R + 4.0f * k, px = dx + dw * 0.5f, py = dy + dh * (1.0f - 192.0f / 480.0f);
+            glViewport(0, 0, cw, ch); glUseProgram(cp_); glEnable(0x0BE2); glBlendFunc(0x0302, 0x0303);
+            glUniform4f(c_a, R, half, 0.9f, 0); glUniform4f(c_r, (px - half) / cw * 2.0f - 1.0f, (py - half) / ch * 2.0f - 1.0f, (px + half) / cw * 2.0f - 1.0f, (py + half) / ch * 2.0f - 1.0f);
+            glBindVertexArray(g_pvao); glDrawArrays(5, 0, 4); glBindVertexArray(g_vao); glDisable(0x0BE2); g_curp = 0; } }
     if (!g_present_movie) {   /* Milestone 101: the hit marker - hitmarker_img.raw (96x96 RGBA) over the reticle for 250 ms after a hit (pad[56]) */
         static GLuint hp, ht; static GLint h_r, h_a, h_t; static u32 hstate;
         u32 hit = g_r->pad[56]; s32 age = (s32)(now - hit);
@@ -2372,13 +3143,14 @@ static void zrep_write(u32 addr, u32 cnt) {
             lg[q++] = (char)(0x30 + (addr >> 12) % 16 + ((addr >> 12) % 16 > 9 ? 7 : 0)); lg[q++] = (char)(0x30 + (addr >> 8) % 16 + ((addr >> 8) % 16 > 9 ? 7 : 0)); lg[q++] = (char)(0x30 + (addr >> 4) % 16 + ((addr >> 4) % 16 > 9 ? 7 : 0)); lg[q++] = 0x3A;
             do d[z++] = (char)(0x30 + v % 10); while (v /= 10); while (z) lg[q++] = d[--z]; lg[q++] = 0x20; n++;
             if (n == 3000) { HANDLE fh = CreateFileA("report_log.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (fh != (HANDLE)-1) { DWORD w; WriteFile(fh, lg, q, &w, 0); CloseHandle(fh); } } } } } }
+static int g_zreal;   /* realquads.txt, read every second (Dec 16: it was looked for at every test, ~20,000 times a second, 3% of the viewer) */
 static void do_zpass(u32 op, u32 arg) {
-    { static u32 tz; u32 now = GetTickCount(); if (g_zsync == 2 || now - tz > 1000) { tz = now; g_zsync = GetFileAttributesA("zsync.txt") != 0xFFFFFFFF; } }   /* live A/B */
+    { static u32 tz; u32 now = GetTickCount(); if (g_zsync == 2 || now - tz > 1000) { tz = now; g_zsync = GetFileAttributesA("zsync.txt") != 0xFFFFFFFF; g_zreal = GetFileAttributesA("realquads.txt") != 0xFFFFFFFF; } }   /* live A/B */
     if (g_zmin == 2) { g_zmin = GetFileAttributesA("minreports.txt") != 0xFFFFFFFF ? 1 : 0;
         HANDLE f = CreateFileA("fixedreports.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f != (HANDLE)-1) { char t[16]; DWORD n = 0; ReadFile(f, t, 15, &n, 0); CloseHandle(f); u32 v = 0; for (DWORD k = 0; k < n; k++) if (t[k] >= 0x30 && t[k] <= 0x39) v = v * 10 + t[k] - 0x30; g_zfixed = v ? v : 100000; } }
     if (op == 0) { zq_stop(); g_zbase = g_zseg; g_zdraws = g_zverts = 0; zq_start(); }
     else if (op == 1) { if (arg) { g_zon = 1; zq_start(); } else { zq_stop(); g_zon = 0; } }
-    else if (op == 2 && arg + 16 <= 0x4000000 && g_zprim == 6 && g_zverts == 18 && GetFileAttributesA("realquads.txt") == 0xFFFFFFFF) {
+    else if (op == 2 && arg + 16 <= 0x4000000 && g_zprim == 6 && g_zverts == 18 && !g_zreal) {
         zq_stop(); g_zkind = 6u << 16 | 18u; zrep_write(arg, 0); zq_start(); }   /* terrain box test: its fixed count at once (performance) */
     else if (op == 2 && arg + 16 <= 0x4000000) { zq_stop(); g_r->pad[43]++;
         /* the game's D3D marks a pending report with word 3 = 0xFFFFFFFF (count 0): it stays so until zrep_write fills in the count */
@@ -2459,7 +3231,7 @@ static void prof_report(void) {
         o = pf_str(o, "  probe: groups "); o = pf_num(o, g_pN); o = pf_str(o, " draws/replay "); o = pf_num(o, g_pk_frames ? g_pk_recs / g_pk_frames : 0);
         o = pf_str(o, " us/replay "); o = pf_num(o, g_pk_frames ? (u32)(g_pk_t5 * 1000000 / g_pf_qf / g_pk_frames) : 0); o = pf_str(o, "\r\n");
         o -= 2; o = pf_str(o, " readpixels ms/s "); o = pf_num(o, (u32)(g_pk_rp * 1000 / el));
-        o = pf_str(o, "  batch: draws "); o = pf_num(o, g_bj_n); o = pf_str(o, " clean "); o = pf_num(o, g_bj_clean); o = pf_str(o, " addr-only "); o = pf_num(o, g_bj_addr); o = pf_str(o, "\r\n");
+        o = pf_str(o, "  batch (every 8th frame): draws "); o = pf_num(o, g_bj_n); o = pf_str(o, " clean "); o = pf_num(o, g_bj_clean); o = pf_str(o, " addr-only "); o = pf_num(o, g_bj_addr); o = pf_str(o, "\r\n");
         g_bj_n = g_bj_clean = g_bj_addr = 0;
         {   /* the 12 registers changed most often in this period (byte offset x 4 = method): batch_regs.txt, appended */
             static char t[600]; char *w = t; w = pf_str(w, "regs:"); for (int k = 0; k < 12; k++) { u32 bi = 0, bv = 0; for (u32 r = 0; r < 0x800; r++) if (g_bj_reg[r] > bv) { bv = g_bj_reg[r]; bi = r; } if (!bv) break;
@@ -2488,14 +3260,17 @@ int gl_pump(void) {
     { static long long qf; long long now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
       if (g_pump_end) { u32 ms = (u32)((now - g_pump_end) * 1000 / qf); if (ms > 25) hitch_line("gap", 0, ms); } }   /* time outside the pump */
     if (g_zrh != g_zrt) { static u32 fl; if (g_r->rpos == g_r->wpos && fl != g_zrt) { fl = g_zrt; glFlush(); } zq_poll(0); }   /* pixel counts the GPU has finished (the game may be waiting for one) */
-    u32 t0 = GetTickCount(), did = 0;
+    u32 t0 = GetTickCount(), did = 0; long long pq0; QueryPerformanceCounter(&pq0);
     while (g_r->rpos != g_r->wpos && GetTickCount() - t0 < 10) {
         u32 p = g_r->rpos, h = g_rb[p], type = h >> 24, len = h & 0xFFFFFF;
         if (type == CMD_WRAP) { g_r->rpos = 0; continue; }
         if (!len) { info(" bad command"); g_r->gl_ok = 0; return 0; }
-        u32 *a = &g_rb[p + 1]; long long pq0; QueryPerformanceCounter(&pq0);
-        int gq = -1; if (g_perf_on > 0 && type < 12 && type != CMD_FLIP && type != CMD_ZPASS && (++g_gq_cnt[type] & 7) == 0 && g_gq_head - g_gq_tail < GQN) {
+        u32 *a = &g_rb[p + 1];   /* pq0: the end of the command before */
+        int gq = -1; if (g_perf_on > 0 && type < 12 && type != CMD_FLIP && type != CMD_ZPASS && (++g_gq_cnt[type] & 63) == 0 && g_gq_head - g_gq_tail < GQN) {
             u32 k = g_gq_head % GQN; if (!g_gq[k]) glGenQueries(1, &g_gq[k]); g_gq_type[k] = (u8)type; glBeginQuery(0x88BF /* TIME_ELAPSED */, g_gq[k]); gq = (int)k; g_gq_head++; }
+        if (type == CMD_DRAW || type == CMD_CLEAR || type == CMD_FLIP || type == CMD_DRAW_IMM) { va2_leave();
+            if (type == CMD_DRAW_IMM) { for (u32 i = 0; i < 16; i++) if (g_va2s[i] == 2) g_va2s[i] = 0; }   /* drawing from arrays may change the constants */
+            else va2_forget(); }
         switch (type) {
         case CMD_STATE: cpy(g_kel, a, 0x2000); g_state_ok = 0; break;
         case CMD_STATE_DELTA: {   /* Nov 23: only registers apply_state reads make it run again. The busy mission changed the constant upload
@@ -2512,7 +3287,7 @@ int gl_pump(void) {
         case CMD_FLIP: do_flip(a[0]); break;
         case CMD_FENCE: g_r->fence_done = a[0]; break;
         case CMD_VSH: g_vstart = a[0] < 136 ? a[0] : 0; cpy(g_vprog, a + 1, 136 * 16); break;
-        case CMD_CONST: if (a[0] < 192 && a[0] + a[1] <= 192) { cpy(&g_vc[a[0]], a + 2, a[1] * 16); g_vcgen++; if (a[0] < g_cd_lo) g_cd_lo = a[0]; if (a[0] + a[1] > g_cd_hi) g_cd_hi = a[0] + a[1]; } break;
+        case CMD_CONST: if (a[0] < 192 && a[0] + a[1] <= 192) { cpy(&g_vc[a[0]], a + 2, a[1] * 16); g_vcgen++; g_cl[g_vcgen & 63].gen = g_vcgen; g_cl[g_vcgen & 63].lo = (u8)a[0]; g_cl[g_vcgen & 63].hi = (u8)(a[0] + a[1]); if (a[0] < g_cd_lo) g_cd_lo = a[0]; if (a[0] + a[1] > g_cd_hi) g_cd_hi = a[0] + a[1]; } break;
         case CMD_DRAW_IDX: do_draw_idx(a[0], a[1], a[2], a[3], (f32 *)(a + 4), a + 4 + 64); break;
         case CMD_DRAW_IMM: do_draw_imm(a[0], a[1], (f32 *)(a + 2)); break;
         case CMD_ZPASS: do_zpass(a[0], a[1]); break;
@@ -2522,18 +3297,18 @@ int gl_pump(void) {
                (same program, state, textures, vertex arrays - only constants and indices differ); "addr" also allows state changes that touch
                nothing but the vertex array addresses (0x1720-0x175C). Counts go into the perf_profile.txt line. */
             static int clean, addr;
-            if (type == CMD_DRAW_IDX) { g_bj_n++; if (clean) g_bj_clean++; else if (addr) g_bj_addr++; clean = 1; addr = 1; }
+            if (!g_prof) ; else if (type == CMD_DRAW_IDX) { g_bj_n++; if (clean) g_bj_clean++; else if (addr) g_bj_addr++; clean = 1; addr = 1; }
             else if (type == CMD_STATE_DELTA) { int real = 0, vaddr = 0; for (u32 q = 0; q + 2 <= len - 1; q += 2) { u32 ix = a[q]; if (ix < 0x800) g_bj_reg[ix]++;
                     if (ix >= 0x5C8 && ix <= 0x5D7) vaddr = 1; else if (!((ix >= 0x2C0 && ix <= 0x2FF) || (ix >= 0x5D8 && ix <= 0x6BF))) real = 1; }
                 if (real) { clean = 0; addr = 0; } else if (vaddr) clean = 0; }   /* constant window / index / inline data alone keep a draw "clean" */
             else if (type != CMD_CONST && type != CMD_FENCE) { clean = 0; addr = 0; } }
         { long long pq1; QueryPerformanceCounter(&pq1); if (type < 12) { g_pr_t[type] += pq1 - pq0; g_pr_n[type]++; g_pr_w[type] += len; }
-          hitch_check(pq1 - pq0, type); }
+          hitch_check(pq1 - pq0, type); pq0 = pq1; if (type == CMD_FLIP) g_prof = g_perf_on > 0 && !(g_frame & 7); }
         __sync_synchronize(); g_r->rpos = p + len; did = 1;
     }
     while (g_gq_tail != g_gq_head) { u32 k = g_gq_tail % GQN; GLuint av = 0; glGetQueryObjectuiv(g_gq[k], 0x8867 /* RESULT_AVAILABLE */, &av); if (!av) break;
-        GLuint ns = 0; glGetQueryObjectuiv(g_gq[k], 0x8866 /* RESULT */, &ns); g_gpu_ns[g_gq_type[k]] += (unsigned long long)ns * 8; g_gq_tail++; }
-    prof_report();
+        GLuint ns = 0; glGetQueryObjectuiv(g_gq[k], 0x8866 /* RESULT */, &ns); g_gpu_ns[g_gq_type[k]] += (unsigned long long)ns * 64; g_gq_tail++; }
+    va2_leave(); prof_report();
     QueryPerformanceCounter(&g_pump_end);
     return did;
 }
@@ -2560,7 +3335,7 @@ int gl_init(void *wnd) {
     LOAD(glDeleteBuffers) LOAD(glGetBufferSubData) LOAD(glGenBuffers) LOAD(glBindBuffer) LOAD(glBufferData) LOAD(glGenFramebuffers) LOAD(glBindFramebuffer) LOAD(glFramebufferTexture2D) LOAD(glFramebufferRenderbuffer)
     LOAD(glGenRenderbuffers) LOAD(glBindRenderbuffer) LOAD(glRenderbufferStorage) LOAD(glCheckFramebufferStatus) LOAD(glBlitFramebuffer) LOAD(glCreateShader) LOAD(glShaderSource)
     LOAD(glCompileShader) LOAD(glGetShaderiv) LOAD(glGetShaderInfoLog) LOAD(glCreateProgram) LOAD(glAttachShader) LOAD(glLinkProgram) LOAD(glGetProgramiv) LOAD(glGetProgramInfoLog)
-    LOAD(glUseProgram) LOAD(glDeleteProgram) LOAD(glGetUniformLocation) LOAD(glUniform1i) LOAD(glUniform4fv) LOAD(glUniform4iv) LOAD(glUniform2iv) LOAD(glUniform4f) LOAD(glVertexAttribPointer)
+    LOAD(glUseProgram) LOAD(glDeleteProgram) LOAD(glGetUniformLocation) LOAD(glUniform1i) LOAD(glUniform4fv) LOAD(glUniform4iv) LOAD(glUniform2iv) LOAD(glUniform4f) LOAD(glUniform1f) LOAD(glVertexAttribPointer)
     LOAD(glEnableVertexAttribArray) LOAD(glBindAttribLocation) LOAD(glBlendEquation) LOAD(glBlendColor) LOAD(glActiveTexture) LOAD(glGenVertexArrays) LOAD(glBindVertexArray) LOAD(glBindFragDataLocation) LOAD(glGenerateMipmap) LOAD(glGenQueries) LOAD(glBeginQuery) LOAD(glEndQuery) LOAD(glGetQueryObjectuiv)
     GLuint vs = compile(0x8B31, g_vs), fs = compile(0x8B30, g_fs);
     if (!vs || !fs) { g_r->gl_failed = 1; return 0; }
@@ -2667,20 +3442,7 @@ static DWORD WINAPI freeze_probe(void *p) {
         else if (!sampled && nsamp < 4 && (t - t0) * 1000 > qf * 400) { sampled = 1; nsamp++; thread_dump(g_r->pad[24], fl, &n); } }
 }
 /* the PC controller (Milestone 86): polled here, in a normal Windows program, and handed to the loader in the ring */
-static DWORD WINAPI pad_thread(void *p) {
-    if (GetFileAttributesA("noxinput.txt") != 0xFFFFFFFF) return 0;
-    void *x = LoadLibraryA("xinput1_4.dll"); if (!x) x = LoadLibraryA("xinput9_1_0.dll"); if (!x) return 0;
-    u32 (WINAPI *get)(u32, void *) = (u32 (WINAPI *)(u32, void *))GetProcAddress(x, "XInputGetState");
-    u32 (WINAPI *set)(u32, void *) = (u32 (WINAPI *)(u32, void *))GetProcAddress(x, "XInputSetState");
-    if (!get) return 0;
-    u32 lastvib = 0;
-    for (;;) { while (!g_r) Sleep(10);
-        u32 s[4] = {0, 0, 0, 0}; int ok = get(0, s) == 0;   /* XINPUT_STATE: packet, then the 12-byte gamepad */
-        if (ok) { g_r->pad[31] = s[1]; g_r->pad[32] = s[2]; g_r->pad[33] = s[3]; }
-        g_r->pad[30] = ok;
-        if (ok && set && g_r->pad[34] != lastvib) { lastvib = g_r->pad[34]; u16 v[2] = {(u16)lastvib, (u16)(lastvib >> 16)}; set(0, v); }
-        Sleep(ok ? 4 : 2000); }
-}
+/* pad_thread: pad.h */
 static void vsync_start(void) { CreateThread(0, 0, pad_thread, 0, 0, 0); if (GetFileAttributesA("canary.txt") != 0xFFFFFFFF) CreateThread(0, 0, freeze_probe, 0, 0, 0); if (GetFileAttributesA("vsync.txt") != 0xFFFFFFFF) CreateThread(0, 0, vsync_thread, 0, 0, 0); }   /* opt-in: you saw constant stutter with it */
 static DWORD WINAPI audio_thread(void *p) {
     AUDIO *a = 0;

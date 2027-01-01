@@ -121,6 +121,7 @@ static s32 WINAPI wndproc(void *h, u32 m, u32 wp, u32 lp) {
     if (m == 0x020A) { short d = (short)(wp >> 16); if (d > 0) g_wheel_up_until = GetTickCount() + 120; else if (d < 0) g_wheel_dn_until = GetTickCount() + 120; return 0; }   /* WM_MOUSEWHEEL */
     if (m == 0x0010) { mouse_release(); v->closed = 1; ExitProcess(0); }   /* WM_CLOSE: tell the loader, then end */
     if (m >= 0x0200 && m <= 0x0204 && g_gl && !g_cap) { int gl_ms_mouse(u32, u32, s32, s32); if (gl_ms_mouse(m, wp, (short)(lp & 0xFFFF), (short)(lp >> 16))) return 0; }   /* Dec 2: the mouse sensitivity sliders */
+    if ((m == 0x0200 || m == 0x0201) && g_gl && !g_cap) { int gl_upd_mouse(u32, s32, s32); if (gl_upd_mouse(m, (short)(lp & 0xFFFF), (short)(lp >> 16)) && m == 0x0201) return 0; }   /* Dec 15: UPDATE NOW */
     if (m == 0x0201) {   /* WM_LBUTTONDOWN: a menu option (options on screen, not in play), else capture for aiming */
         g_userfree = 0;
         if (g_gl && !g_cap && gl_menu_up() && !gl_gameplay()) gl_menu_click((short)(lp & 0xFFFF), (short)(lp >> 16), 1); else mouse_capture(); }
@@ -131,7 +132,7 @@ static s32 WINAPI wndproc(void *h, u32 m, u32 wp, u32 lp) {
     if ((m == 0x0104 || m == 0x0100) && wp == 0x79) { mouse_release(); g_userfree = 1; return 0; }   /* F10 (a system key: no menu): free until the next click */
     if ((m == 0x0100 && wp == 0x7A) || (m == 0x0104 && wp == 0x0D && (lp & (1u << 29)))) { if (!(lp & (1u << 30))) set_full(!g_full); return 0; }   /* F11 / Alt+Enter: full screen on or off */
     if (m == 0x0100 && wp == 0x72 && !(lp & (1u << 30))) { extern volatile int g_perf_toggle; g_perf_toggle = 1; return 0; }   /* F3: the performance panel (bfgl.c) */
-    if (m == 0x0100 && wp == 0x7B) { extern volatile int g_shot_req; g_shot_req = 1; return 0; }   /* F12: screenshot (bfgl.c) */
+    if (m == 0x0100 && wp == 0x7B) { extern volatile int g_shot_req, g_win_shot; g_shot_req = g_win_shot = 1; return 0; }   /* F12: screenshot (bfgl.c) */
     return DefWindowProcA(h, m, wp, lp);
 }
 /* music (Milestone 83): the soundtrack is a WMA file, played in a loop through MCI (Windows decodes it) */
@@ -156,7 +157,9 @@ static void music_start(void) {
     char st[64]; st[0] = 0; mciSendStringA("status bfmusic mode", st, sizeof st, 0);
     HANDLE f = CreateFileA("music_status.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f != (HANDLE)-1) { u32 w, k = 0; while (st[k]) k++; if (e) { st[0] = 'E'; k = 1; } WriteFile(f, st, k, &w, 0); CloseHandle(f); }
 }
+#include "ticktest.h"
 void WINAPI start(void) {
+    tick_test(GetModuleHandleA(0));   /* Dec 9: uptimetest.txt (the loader logs it) */
     HANDLE m = 0;
     for (int i = 0; i < 100 && !m; i++) { m = OpenFileMappingA(0x6 /* read, write */, 0, "BruteForcePCLoader_View"); if (!m) Sleep(50); }
     if (!m || !(v = MapViewOfFile(m, 0x6, 0, 0, sizeof(VIEW))) || v->magic != 0x56584642) ExitProcess(1);

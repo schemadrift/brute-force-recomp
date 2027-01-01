@@ -37,6 +37,7 @@ u32 g_last_pad[3];   /* the last state given to the game: buttons, analog A B X 
    the XINPUT_GAMEPAD, pad[34] rumble back). Polled here, a check with no controller connected loaded helper DLLs, and
    every other thread of this process stayed suspended for ~1.5 s each time (every 2 s): the sound and picture stutter. */
 u32 *gpu_pad(void);
+u32 *gpu_ui(void);   /* Dec 7: menu UI words (bfgl.h RING ui) */
 extern void *g_player_char;
 extern u32 g_online, g_mouse_on;   /* the mouse is aiming (set each XInputGetState; read by the aim-assist hooks below) */
 static PCSTATE g_pc; static volatile int g_pc_ok;
@@ -123,8 +124,9 @@ static int interact_target(void);
 static const char *const g_kb_label[KB_N] = {"Move forward", "Move back", "Move left", "Move right", "Sprint", "Jump / accept (A)",
     "Inventory / back (B)", "Reload (X)", "Switch weapon (Y)", "Special skill (White)", "Medkit (Black)", "Use item (left trigger)",
     "Fire (right trigger)", "Pause (START)", "Objectives (BACK)", "Squad: up (D-pad)", "Squad: down (D-pad)", "Squad: left (D-pad)",
-    "Squad: right (D-pad)", "Left stick click", "Right stick click", "Interact / pick up"};
-static const u8 g_kb_default[KB_N] = {'W', 'S', 'A', 'D', 0xA0, 0x20, 'V', 'F', 'R', 'Z', 'C', 'Q', 0x01, 0x1B, 0x08, 0x26, 0x28, 0x25, 0x27, '1', '3', 'E'};
+    "Squad: right (D-pad)", "Crouch (on / off)", "Zoom", "Interact / pick up"};
+static const u8 g_kb_default[KB_N] = {'W', 'S', 'A', 'D', 0xA0, 0x20, 'V', 'F', 'R', 'Z', 'C', 'Q', 0x01, 0x1B, 0x08, 0x26, 0x28, 0x25, 0x27, '1', 0, 'E'};   /* Zoom has no key any more (user, Dec 15): aiming a scoped gun zooms */
+#define KB_HID(row) ((row) == KB_START + 1 || (row) == KB_R3 + 1)   /* not in the list */
 static u8 g_kb[KB_N]; static int g_kb_loaded;
 static void kb_load(void) {
     if (g_kb_loaded) return; g_kb_loaded = 1; for (int i = 0; i < KB_N; i++) g_kb[i] = g_kb_default[i];
@@ -133,7 +135,7 @@ static void kb_load(void) {
     char t[512]; DWORD n = 0; ReadFile(f, t, 511, &n, 0); CloseHandle(f); int k = 0, v = 0, any = 0;
     for (DWORD i = 0; i <= n && k < KB_N; i++) { char c = i < n ? t[i] : 10; if (c >= 0x30 && c <= 0x39) { v = v * 10 + c - 0x30; any = 1; } else if (c == 10) { if (any && v > 0 && v < 256) g_kb[k] = (u8)v; if (any || c == 10) k++; v = 0; any = 0; } }
     if (k < KB_N && g_kb[KB_RT] == 'E') g_kb[KB_RT] = 0x01;   /* a file from before Interact (E): its old default Fire on E moves to the left button */
-    g_kb[KB_START] = 0x1B;   /* Milestone 97: Pause (START) is always Esc (user); it is not in the list (Enter is START too) */
+    g_kb[KB_R3] = 0; g_kb[KB_START] = 0x1B;   /* Milestone 97: Pause (START) is always Esc (user); it is not in the list (Enter is START too) */
     out("  [keybinds] loaded keybinds.txt\r\n"); }
 static void kb_save(void) {
     IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI WriteFile(HANDLE, const void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
@@ -141,7 +143,7 @@ static void kb_save(void) {
     for (int i = 0; i < KB_N; i++) { u32 v = g_kb[i]; char d[4]; int z = 0; do d[z++] = (char)(0x30 + v % 10); while (v /= 10); while (z) t[q++] = d[--z];
         t[q++] = 0x20; t[q++] = 0x23; t[q++] = 0x20; for (const char *l = g_kb_label[i]; *l; l++) t[q++] = *l; t[q++] = 13; t[q++] = 10; }
     HANDLE f = CreateFileA("keybinds.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return; DWORD w; WriteFile(f, t, q, &w, 0); CloseHandle(f); }
-static int kb_key(int a) { kb_load(); return g_kb[a] && key(g_kb[a]); }
+static int g_inmode_pad(void); static int kb_key(int a) { kb_load(); return g_kb[a] && !(g_kb[a] <= 6 && g_inmode_pad()) && key(g_kb[a]); }   /* (the mouse buttons do nothing while CONTROLLER is chosen) */
 static const char *kb_name(u32 vk, char *buf) {   /* a short readable name for a virtual-key code */
     static const struct { u8 vk; const char *n; } t[] = {{0x01, "Left mouse"}, {0x02, "Right mouse"}, {0x04, "Middle mouse"}, {0x05, "Mouse 4"}, {0x06, "Mouse 5"},
         {0x0E, "Wheel up"}, {0x0F, "Wheel down"},   /* from bfview.exe: a wheel notch is a short press of these */
@@ -198,21 +200,24 @@ static void ui_set_text(u8 *ctl, const u16 *text) {
    copy of the starting text "Loading key bindings..." (1223 characters, padded with spaces by kbmenu_patch.py) is found once by
    scanning the game's memory and then overwritten in place, padded with spaces to the same length */
 #define KB_BODY_LEN 1223
-#define KB_NCOPY 16
+#define KB_NCOPY 48
 static u16 *g_kb_str[KB_NCOPY]; static int g_kb_nstr = -1; static u32 g_kb_cap[KB_NCOPY];
 static u16 g_kb_w[1600];   /* the text we build (its own copy must not be mistaken for the game's) */
 typedef struct { u32 base, abase, aprot; u32 size, state, prot, type; } MBI_;
 IMP u32 WINAPI VirtualQuery(const void *, void *, u32);
 static int kb_match16(const u8 *p, const char *pat) { for (int k = 0; pat[k]; k++) if (p[2 * k] != (u8)pat[k] || p[2 * k + 1]) return 0; return 1; }
+/* Dec 15: three texts: 0 the hints and "Play with", 1 KEY BINDINGS (left), 2 BUTTON LAYOUT (right). What each starts with: as loaded, then as we write it */
+static const char *const g_kb_orig[3] = {"Loading the controls...", "Loading key bindings...", "Loading button layout..."}; static u8 g_kb_sl[KB_NCOPY];
+static int kb_slot(const u8 *p) { return kb_match16(p, g_kb_orig[0]) || kb_match16(p, "Arrows: choose") || kb_match16(p, "Press the new ") ? 0 : kb_match16(p, g_kb_orig[1]) || kb_match16(p, "KEY BINDINGS") ? 1 : kb_match16(p, g_kb_orig[2]) || kb_match16(p, "BUTTON LAYOUT") ? 2 : -1; }
 static void kb_find_strings(void) {   /* every committed readable region of the process; UTF-16 copies are used, narrow ones only logged.
        The text starts with the panel's original words, or with one of our own list headers once it has been written. */
-    static const char pat[] = "Loading key bindings", pat2[] = "Up/Down: choose", pat3[] = "Press the new key"; g_kb_nstr = 0; u32 nnarrow = 0;
+    g_kb_nstr = 0;
     for (u32 a = 0x10000; a < 0xF0000000u; ) {
         MBI_ m; if (!VirtualQuery((void *)a, &m, sizeof m)) break; u32 next = m.base + m.size; if (next <= a) break;
         if (m.state == 0x1000 && (m.prot & 0xEE) && !(m.prot & 0x101)) {   /* committed; readable; not guard / no-access */
             u8 *p = (u8 *)m.base; u32 n = m.size;
-            for (u32 i = 0; i + 48 < n; i++) if ((p[i] == 'L' || p[i] == 'U' || p[i] == 'P') && (p[i + 2] == 'a' || (p[i + 1] == 0 && (p[i + 2] == 'o' || p[i + 2] == 'p' || p[i + 2] == 'r')))) {   /* UTF-16 "Lo"/"Up"/"Pr" or narrow "Loa" */
-                if (p[i + 1] == 0) { int ok = kb_match16(p + i, pat) || kb_match16(p + i, pat2) || kb_match16(p + i, pat3);
+            for (u32 i = 0; i + 48 < n; i++) if (p[i + 1] == 0 && p[i + 3] == 0 && ((p[i] == 'L' && p[i + 2] == 'o') || (p[i] == 'A' && p[i + 2] == 'r') || (p[i] == 'P' && p[i + 2] == 'r') || (p[i] == 'K' && p[i + 2] == 'E') || (p[i] == 'B' && p[i + 2] == 'U'))) {   /* UTF-16 only */
+                { int slot = kb_slot(p + i), ok = slot >= 0;
                     /* Milestone 97: only the full padded buffer (the string table's): inside the Xbox's memory, a 0 right after
                        character 1223 is not required (unknown layout), but spaces just before it are. A shorter copy the game makes to draw the text was also matched;
                        writing 1223 characters into it overran it (crash) and showed both texts at once (double overlay). */
@@ -222,58 +227,80 @@ static void kb_find_strings(void) {   /* every committed readable region of the 
                     if (ok && (da < 0x10000 || da >= 0x84000000u || (i & 1))) ok = 0;
                     if (ok && da >= (u32)g_kb_w && da < (u32)(g_kb_w + 1600)) ok = 0;   /* our own text buffer */
                     if (ok) { while (cap < KB_BODY_LEN && i + cap * 2 + 2 <= n && d[cap]) cap++; if (cap < 40) ok = 0; }
-                    if (ok && g_kb_nstr < KB_NCOPY) { g_kb_cap[g_kb_nstr] = cap; g_kb_str[g_kb_nstr++] = d; out("  [keybinds] screen text (UTF-16) at "); hex(da); out(", "); dec(cap); out(" characters\r\n"); } }
-            } else if (p[i] == 'L' && p[i + 1] == 'o' && p[i + 2] == 'a' && 0) {   /* narrow copies: not logged any more */ int ok = 1; for (int k = 0; pat[k]; k++) if (p[i + k] != (u8)pat[k]) { ok = 0; break; } if (ok && nnarrow++ < 4) { out("  [keybinds] narrow copy at "); hex((u32)(p + i)); out("\r\n"); } } }
+                    if (ok && g_kb_nstr < KB_NCOPY) { g_kb_sl[g_kb_nstr] = (u8)slot; g_kb_cap[g_kb_nstr] = cap; g_kb_str[g_kb_nstr++] = d; out("  [keybinds] screen text (UTF-16) at "); hex(da); out(", "); dec(cap); out(" characters\r\n"); } }
+            } }
         a = next; }
     if (!g_kb_nstr) out("  [keybinds] screen text not found in memory\r\n"); }
-static int kb_write_text(const u16 *t) {   /* writes every copy that still starts with one of our texts; returns how many */
+static int kb_write_text(int slot, const u16 *t) {   /* writes every copy that still starts with one of our texts; returns how many */
     int done = 0;
     for (int s = 0; s < g_kb_nstr; s++) { u16 *d = g_kb_str[s]; u32 cap = g_kb_cap[s]; if (!readable(d, cap * 2)) continue;
-        if (!kb_match16((u8 *)d, "Loading key bindings") && !kb_match16((u8 *)d, "Up/Down: choose") && !kb_match16((u8 *)d, "Press the new key")) continue;
-        u32 i = 0; for (; t[i] && i < cap; i++) d[i] = t[i]; for (; i < cap; i++) d[i] = ' '; done++; }   /* never past the copy's own length */
+        if (g_kb_sl[s] != slot || kb_slot((u8 *)d) != slot) continue;
+        u32 i = 0; for (; t[i] && i < cap; i++) d[i] = t[i]; int pad = kb_match16((const u8 *)t, "Loading "); for (; i < cap; i++) d[i] = pad ? ' ' : 0; done++; }   /* closed: the spaces that keep the room; open: ended at once (each space was drawn like a letter: 8000 draws, 27 fps) */
+          /* never past the copy's own length */
     return done; }
+#include "padmap.h"
+static int g_inmode_pad(void) { return g_inmode == 2 && g_ctl; }
+static int g_kb_first[2] = {1, 1};   /* the first row shown in each column */
 static int g_kb_open;   /* our screen is the top menu: the game gets no keyboard input */
 static void kb_screen(u16 *pb, u8 *an, XSTATE *s) {
-    static u8 *ctl, *last_mo; static int cur, waiting, dirty, closing_t; static u8 prev[256], need_release; static u32 close_until;
+    static u8 *ctl, *last_mo; static int cur, waiting, dirty, closing, page; static u8 prev[256], need_release; static u32 close_until, pprev, last_look;   /* page = the column: 0 KEY BINDINGS, 1 BUTTON LAYOUT; cur 0 = the "Play with" line, then 1 + the action */
     u8 *mo = menu_top(); u32 top = mo ? *(u32 *)(mo + 0x24) : 0; u32 now = GetTickCount();
     if (now < close_until) { an[0] = 255; *pb = 0; return; }   /* the A press that closes the panel */
     if (top != KB_MENU) {
         /* Milestone 97: on closing, the original one-line text goes back into the string table. The menu splits its text into one
            buffer per line when it opens: with our list (several lines) in the table, the next opening had a buffer per line and
            only the first could be found, so the screen did not change any more. With one line, every opening is like the first. */
-        if (g_kb_open && g_kb_nstr > 0) { static const char orig[] = "Loading key bindings..."; u16 t[32]; int k = 0; for (; orig[k]; k++) t[k] = (u8)orig[k]; t[k] = 0;
-            int m = 0; for (int s = 0; s < g_kb_nstr; s++) if (g_kb_cap[s] == KB_BODY_LEN) { g_kb_str[m] = g_kb_str[s]; g_kb_cap[m] = g_kb_cap[s]; m++; } g_kb_nstr = m;   /* full-length copies only: the menu's per-line pieces are freed when it closes */
-            kb_write_text(t); out("  [keybinds] screen closed: text reset\r\n"); }
+        if (g_kb_open && g_kb_nstr > 0) {
+            int m = 0; for (int s = 0; s < g_kb_nstr; s++) if (g_kb_cap[s] == KB_BODY_LEN) { g_kb_sl[m] = g_kb_sl[s]; g_kb_str[m] = g_kb_str[s]; g_kb_cap[m] = g_kb_cap[s]; m++; } g_kb_nstr = m;   /* full-length copies only: the menu's per-line pieces are freed when it closes */
+            for (int z = 0; z < 3; z++) { u16 t[32]; int k = 0; for (; g_kb_orig[z][k]; k++) t[k] = (u8)g_kb_orig[z][k]; t[k] = 0; kb_write_text(z, t); } out("  [keybinds] screen closed: text reset\r\n"); }
         g_kb_open = 0; last_mo = 0; ctl = 0; waiting = 0; return; }
     kb_load();
-    if (mo != last_mo) { last_mo = mo; ctl = 0; kb_find_strings(); cur = 0; waiting = 0; dirty = 1; need_release = 1; (void)kb_find_msg; }   /* found again at every opening: the menu's own copies are made anew */
+    if (mo != last_mo) { last_mo = mo; ctl = 0; kb_find_strings(); cur = 0; waiting = closing = 0; page = g_ctl != 0; dirty = 1; g_kb_first[0] = g_kb_first[1] = 1; need_release = 1; (void)kb_find_msg; }   /* found again at every opening: the menu's own copies are made anew */
     g_kb_open = 1;
-    u8 down[256]; int any = 0; for (int k = 1; k < 256; k++) { down[k] = (u8)key(k); if (down[k]) any = 1; }
-    if (need_release) { if (!any) need_release = 0; for (int k = 0; k < 256; k++) prev[k] = down[k]; *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; return; }
+    u8 down[256]; int any = g_padm != 0; for (int k = 1; k < 256; k++) { down[k] = (u8)key(k); if (down[k]) any = 1; }
+    u32 pm = g_padm; if (s->ly > 16000) pm |= 1u << PB_UP; if (s->ly < -16000) pm |= 1u << PB_DOWN; if (s->lx < -16000) pm |= 1u << PB_LEFT; if (s->lx > 16000) pm |= 1u << PB_RIGHT;
+    if (g_kb_nstr >= 0 && !g_padm && (down['W'] || down['A'] || down['S'] || down['D'])) pm = 0;   /* (the keys moved the stick values, not the controller) */
+    if (need_release) { if (!any) need_release = 0; for (int k = 0; k < 256; k++) prev[k] = down[k]; pprev = pm; *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; return; }
     #define PRESSED(k) (down[k] && !prev[k])
-    if (waiting) {
-        if (PRESSED(0x1B)) { waiting = 0; dirty = 1; }
-        else for (int k = 1; k < 256; k++) if (PRESSED(k) && k != 0x10 && k != 0x11 && k != 0x12) {   /* the plain Shift/Ctrl/Alt codes come with the left/right ones */
-            g_kb[cur] = (u8)k; waiting = 0; dirty = 1; kb_save(); out("  [keybinds] "); out(g_kb_label[cur]); out(" -> "); { char nb[16]; out(kb_name(k, nb)); } out("\r\n"); break; }
+    #define PADP(b) ((pm & ~pprev) >> (b) & 1)
+    if (closing) { if (!any) { closing = 0; close_until = now + 150; } }   /* once the key is up: held, it would go on into the pause menu */
+    else if (waiting) {
+        if (PRESSED(0x1B) || (page == 0 && PADP(PB_B))) { waiting = 0; dirty = 1; }
+        else if (page == 0) { for (int k = 1; k < 256; k++) if (PRESSED(k) && k != 0x10 && k != 0x11 && k != 0x12) {   /* the plain Shift/Ctrl/Alt codes come with the left/right ones */
+            g_kb[cur - 1] = (u8)k; waiting = 0; dirty = 1; kb_save(); out("  [keybinds] "); out(g_kb_label[cur - 1]); out(" -> "); { char nb[16]; out(kb_name(k, nb)); } out("\r\n"); break; } }
+        else { for (int k = 0; k < PB_N; k++) if ((g_padm & ~pprev) >> k & 1) {   /* a button has one job: the action that had it gets this one's old button */
+            u8 old = g_pl[cur - 1]; for (int j = 0; j < PB_N; j++) if (g_pl[j] == k) g_pl[j] = old; g_pl[cur - 1] = (u8)k; waiting = 0; dirty = 1; pl_save(); out("  [pad] "); out(g_pa_label[cur - 1]); out(" -> "); out(pb_name((u32)k)); out("\r\n"); break; } }
     } else {
-        if (PRESSED(0x26) || PRESSED('W')) { cur = cur > 0 ? cur - 1 : KB_N - 1; if (cur == KB_START) cur--; dirty = 1; }   /* Pause (START) is skipped: always Esc */
-        if (PRESSED(0x28) || PRESSED('S')) { cur = cur < KB_N - 1 ? cur + 1 : 0; if (cur == KB_START) cur++; dirty = 1; }
-        if ((PRESSED(0x0D) || PRESSED(0x20)) && g_kb_nstr > 0) { waiting = 1; dirty = 1; }   /* never rebind blind: only while the list can be shown */
-        if (PRESSED(0x1B) || PRESSED(0x08)) { close_until = now + 150; }
-        if (PRESSED('R') && down[0xA2]) { for (int i = 0; i < KB_N; i++) g_kb[i] = g_kb_default[i]; kb_save(); dirty = 1; }   /* Left Ctrl + R: defaults */
+        int n = page ? PB_N + 1 : KB_N + 1;
+        if (PRESSED(0x26) || PRESSED('W') || PADP(PB_UP)) { cur = cur > 0 ? cur - 1 : n - 1; if (!page && KB_HID(cur)) cur--; dirty = 1; }   /* Pause (START) is skipped: always Esc */
+        if (PRESSED(0x28) || PRESSED('S') || PADP(PB_DOWN)) { cur = cur < n - 1 ? cur + 1 : 0; if (!page && KB_HID(cur)) cur++; dirty = 1; }
+        if (PRESSED(0x25) || PRESSED(0x27) || PRESSED('A') || PRESSED('D') || PADP(PB_LEFT) || PADP(PB_RIGHT)) { int r = cur - g_kb_first[page]; page ^= 1; n = page ? PB_N + 1 : KB_N + 1; if (cur) { cur = g_kb_first[page] + r; if (!page && cur >= KB_START + 1) cur++; if (cur > n - 1) cur = n - 1; if (cur < 1) cur = 1; if (!page && KB_HID(cur)) cur++; } dirty = 1; }   /* across, to the row beside it */
+        if ((PRESSED(0x0D) || PRESSED(0x20) || PADP(PB_A)) && g_kb_nstr > 0) {   /* never rebind blind: only while the list can be shown */
+            if (cur) waiting = 1; else { g_inmode = (g_inmode + 1) % 3; pl_save(); out("  [pad] play with: "); out(g_inmode == 0 ? "auto\r\n" : g_inmode == 1 ? "keyboard and mouse\r\n" : "controller\r\n"); } dirty = 1; }
+        if (PRESSED(0x1B) || PRESSED(0x08) || PADP(PB_B)) closing = 1;
+        if (!page && PRESSED('R') && (down[0xA2] || down[0xA3])) { for (int i = 0; i < KB_N; i++) g_kb[i] = g_kb_default[i]; kb_save(); dirty = 1; }   /* Left Ctrl + R: defaults */
+        if (page && ((PRESSED('R') && (down[0xA2] || down[0xA3])) || PADP(PB_Y))) { for (int i = 0; i < PB_N; i++) g_pl[i] = g_pl_default[i]; pl_save(); dirty = 1; }
     }
+    pprev = pm; { u32 *ui = gpu_ui(); u32 look = g_ctl | (ui ? ui[220] << 1 : 0); if (look != last_look) { last_look = look; dirty = 1; } }   /* another controller, or the keyboard again: the prompts follow */
     for (int k = 0; k < 256; k++) prev[k] = down[k];
     *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0;
-    if (dirty && g_kb_nstr > 0) { dirty = 0;   /* the list: 13 lines around the cursor */
-        u16 *w = g_kb_w; u32 q = 0; char nb[16];
-        #define PUTS(str) { for (const char *c_ = (str); *c_ && q < 1590; c_++) w[q++] = (u8)*c_; }
-        if (waiting) { PUTS("Press the new key for: ") PUTS(g_kb_label[cur]) PUTS("\n(Esc cancels)\n\n") }
-        else { PUTS("Up/Down: choose   Enter: change   Esc: back\nLeft Ctrl + R: defaults\n\n") }
-        int vis[KB_N], nv = 0, vc = 0; for (int i = 0; i < KB_N; i++) if (i != KB_START) { if (i == cur) vc = nv; vis[nv++] = i; }   /* the rows shown: all but Pause (START) */
-        int first = vc - 6; if (first < 0) first = 0; if (first > nv - 13) first = nv - 13;
-        for (int r = first; r < first + 13 && r < nv; r++) { int i = vis[r]; PUTS(i == cur ? "> " : "   ") PUTS(g_kb_label[i]) PUTS(":  ") PUTS(i == cur && waiting ? "..." : kb_name(g_kb[i], nb)) PUTS("\n") }
-        w[q] = 0;
-        if (!kb_write_text(w)) { kb_find_strings(); if (!kb_write_text(w)) { g_kb_nstr = 0; waiting = 0; out("  [keybinds] no copy of the screen text left to write\r\n"); } }
+    if (dirty && g_kb_nstr > 0) { dirty = 0; int wrote = 0;   /* the hints, then the two lists: a heading and 10 rows each */
+        u16 *w = g_kb_w; u32 q; char nb[16]; u32 *ui = gpu_ui(); u32 kind = ui ? ui[220] : 0;
+        #define PUTS(str) { for (const char *c_ = (str); *c_ && q < 1200; c_++) w[q++] = (u8)*c_; }
+        #define PUTC(str) { for (const char *c_ = (str); *c_ && q < 1200 && !(c_[0] == ' ' && c_[1] == '('); c_++) w[q++] = (u8)*c_; }   /* without what is in brackets: the columns are narrow */
+        for (int z = 0; z < 3; z++) { q = 0;
+            if (!z) {
+                if (waiting) { PUTS(page ? "Press the new button for: " : "Press the new key for: ") PUTC(page ? g_pa_label[cur - 1] : g_kb_label[cur - 1]) PUTS(page ? "\n(Esc cancels)\n" : g_ctl ? "\n(Esc or B cancels)\n" : "\n(Esc cancels)\n") }
+                else { PUTS("Arrows: choose   ") if (g_ctl) { PUTS(pb_name(PB_A)) PUTS(": change   ") PUTS(pb_name(PB_B)) PUTS(": back") if (page) { PUTS("   ") PUTS(pb_name(PB_Y)) PUTS(": defaults") } } else PUTS("Enter: change   Esc: back   Ctrl + R: defaults")
+                    PUTS(kind == 2 ? "\nController: PLAYSTATION\n" : kind == 1 ? "\nController: XBOX\n" : "\nController: none connected\n") }
+                PUTS(cur ? "   Play with:  " : "> Play with:  ") PUTS(g_inmode == 0 ? "AUTO (the one used last)" : g_inmode == 1 ? "KEYBOARD AND MOUSE" : "CONTROLLER") PUTS("\n") }
+            else { int pg = z - 1, vis[40], nv = 0, vc = -1, n = pg ? PB_N + 1 : KB_N + 1; for (int i = 1; i < n; i++) if (pg || !KB_HID(i)) { if (i == cur && pg == page) vc = nv; vis[nv++] = i; }   /* the rows: all but Pause (START) */
+                int first = vc < 0 ? g_kb_first[pg] - 1 : vc - 5; if (first > nv - 10) first = nv - 10; if (first < 0) first = 0; g_kb_first[pg] = first + 1;
+                PUTS(pg ? "BUTTON LAYOUT\n" : "KEY BINDINGS\n")
+                for (int r = first; r < first + 10 && r < nv; r++) { int i = vis[r], on = i == cur && pg == page; PUTS(on ? "> " : "   ")
+                    PUTC(pg ? g_pa_label[i - 1] : g_kb_label[i - 1]) PUTS(":  ") if (on && waiting) PUTS("...") else if (pg) PUTC(pb_name(g_pl[i - 1])) else PUTS(kb_name(g_kb[i - 1], nb)) PUTS("\n") } }
+            w[q] = 0; int ok = kb_write_text(z, w); if (!ok) { kb_find_strings(); ok = kb_write_text(z, w); } wrote += ok != 0; }
+        if (wrote < 3) { g_kb_nstr = 0; waiting = 0; out("  [keybinds] no copy of the screen text left to write\r\n"); }
         (void)ui_set_text; (void)ctl; }
 }
 /* ---- mouse sensitivity (Dec 2, user): LOOK, AIM (right button held) and SCOPE (zoomed in), each 1..100, the MOUSE SENSITIVITY screen
@@ -321,38 +348,403 @@ static void pause_order(void) {
     static u32 nl; if (nl++ < 5) { out("  [pause] no RESTART CHAPTER here: QUIT moved below MOUSE SENSITIVITY, y "); dec((u32)IY(it[3])); out("\r\n"); }
     #undef IY
 }
+/* ---- Dec 6: GAMER TAG (main menu; user: "add an option to change gamer tag in main menu") ----
+   gamertag.txt keeps the name (up to 15 characters). The game names a player in the lobby from the record it sends when he joins
+   or hosts (0x1ED1F0, eax = record: +0xC the profile's name id, +0x18 its name, UTF-16; 16 characters are sent): the Default and
+   Inverted profiles (ids 0x0A6DE845 / 0x15A3164E) send no name and show as "PLAYER n". gt_fill puts the tag into the record at the
+   two places it is sent (0x7CE1C, 0x7D0AE), and the two places that name the players (0x1EE44C, 0x1EF666) use a record's name
+   whenever it has one, and this PC's own session players are given the tag (gt_local_dest / gt_local_slot). Only the name changes,
+   never the id, so the profile's settings are untouched; offline the profile names stay (they tell the saves apart).
+   The screen (GT_MENU, tools\kbmenu_patch.py) holds the texts; the viewer draws the name box (bfgl.c gt_draw) from RING ui[0] =
+   tick | 1 while open, ui[1] = length, ui[2..5] = the characters (4 a word). (Dec 7: was pad[84..89], which the performance panel uses.) */
+#define GT_MENU 0x4b42a042u
+static char g_gt[16]; static int g_gt_len = -1;
+static void gt_load(void) {
+    if (g_gt_len >= 0) return; g_gt_len = 0;
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    HANDLE f = CreateFileA("gamertag.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    char t[64]; DWORD n = 0; ReadFile(f, t, 63, &n, 0); CloseHandle(f);
+    for (DWORD i = 0; i < n && g_gt_len < 15; i++) { char c = t[i]; if (c == 13 || c == 10) break; if (c >= 0x20 && c < 0x7F) g_gt[g_gt_len++] = c; }
+    while (g_gt_len && g_gt[g_gt_len - 1] == ' ') g_gt_len--; g_gt[g_gt_len] = 0;
+    if (g_gt_len) { out("  [gamertag] "); out(g_gt); out("\r\n"); } }
+static void gt_save(void) {
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI WriteFile(HANDLE, const void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    HANDLE f = CreateFileA("gamertag.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return;
+    char t[20]; int q = 0; for (int i = 0; i < g_gt_len; i++) t[q++] = g_gt[i]; t[q++] = 13; t[q++] = 10; DWORD w; WriteFile(f, t, (DWORD)q, &w, 0); CloseHandle(f);
+    out("  [gamertag] saved: "); out(g_gt_len ? g_gt : "(none: the profile's name)"); out("\r\n"); }
+__attribute__((used)) void __cdecl gt_fill(u8 *rec) {   /* the record about to be sent: our tag as its name */
+    gt_load(); if (!g_gt_len || !readable(rec, 0x40)) return;
+    u16 *w = (u16 *)(rec + 0x18); int i = 0; for (; i < g_gt_len; i++) w[i] = (u8)g_gt[i]; for (; i < 16; i++) w[i] = 0;
+    static u32 nl; if (nl++ < 8) { out("  [gamertag] sent as "); out(g_gt); out("\r\n"); } }
+__attribute__((naked)) static void gt_send_stub(void) { __asm__ volatile(
+    "pushal\n\t pushl %eax\n\t call _gt_fill\n\t addl $4, %esp\n\t popal\n\t pushl $0x1ED1F0\n\t ret"); }
+/* this PC's own players in an online session show the tag too (user: "only show online"; the profile names stay everywhere else, they
+   tell the saves apart). A session player n is on this PC unless the game marks his controller as remote:
+   [[[0x469948] + 0x22C + n * 4] + 0xC4] + 0xBC == 4 (as in menu_mine). Session player n: slot sess + (n - 1) * 0x598, name at +0x670 (64 UTF-16). */
+static int gt_player_local(u32 n) {
+    if (n < 1 || n > 8) return 0; u8 *w = *(u8 **)0x469948; if (!w || !readable(w + 0x22C + n * 4, 4)) return 0;
+    u8 *q = *(u8 **)(w + 0x22C + n * 4); if (!q || !readable(q + 0xC4, 4)) return 0; u8 *c = *(u8 **)(q + 0xC4); if (!c || !readable(c + 0xBC, 4)) return 0;
+    return *(u32 *)(c + 0xBC) != 4; }
+static void gt_put(u16 *dst, u32 n) { int i = 0; for (; i < g_gt_len; i++) dst[i] = (u8)g_gt[i]; for (; i < 64; i++) dst[i] = 0;
+    static u32 nl; if (nl++ < 8) { out("  [gamertag] session player "); dec(n); out(" (this PC) shown as "); out(g_gt); out("\r\n"); } }
+__attribute__((used)) u32 g_gt_ret;
+static u8 *g_gt_sess;   /* the session (its player slots), seen by the two hooks below */
+__attribute__((used)) u32 __cdecl gt_local_dest(u32 n, u8 *dest) {   /* 0x1EE44C: dest = player n's name */
+    if (n >= 1 && n <= 8 && dest) g_gt_sess = dest - 0x670 - (n - 1) * 0x598;
+    gt_load(); if (!g_gt_len || !gt_player_local(n) || !readable(dest, 0x80)) return 0; gt_put((u16 *)dest, n); return 1; }
+__attribute__((used)) u32 __cdecl gt_local_slot(u32 n, u8 *sess) {   /* 0x1EF666: returns player n's slot once its name is the tag */
+    if (sess) g_gt_sess = sess;
+    gt_load(); if (!g_gt_len || !gt_player_local(n) || !sess) return 0; u8 *sl = sess + (n - 1) * 0x598; if (!readable(sl + 0x670, 0x80)) return 0;
+    gt_put((u16 *)(sl + 0x670), n); return (u32)sl; }
+__attribute__((naked)) static void gt_name_stub1(void) { __asm__ volatile(   /* 0x1EE44C: edi = player ebp's record, ebx = where his name goes; the name -> 0x1EE45D, "PLAYER n" -> 0x1EE46E, done -> 0x1EE494 */
+    "pushal\n\t pushl %ebx\n\t pushl %ebp\n\t call _gt_local_dest\n\t addl $8, %esp\n\t movl %eax, _g_gt_ret\n\t popal\n\t"
+    "cmpl $0, _g_gt_ret\n\t je 3f\n\t pushl $0x1EE494\n\t ret\n\t"
+    "3: movl 0xC(%edi), %eax\n\t cmpw $0, 0x18(%edi)\n\t jne 1f\n\t"
+    "cmpl $0x0A6DE845, %eax\n\t je 2f\n\t cmpl $0x15A3164E, %eax\n\t je 2f\n\t"
+    "1: pushl $0x1EE45D\n\t ret\n\t 2: pushl $0x1EE46E\n\t ret"); }
+__attribute__((naked)) static void gt_name_stub2(void) { __asm__ volatile(   /* 0x1EF666: a record arrived (ebx + 0x1C; player at ebx + 0x18, name at ebx + 0x34), ecx = its id, ebp = the session */
+    "pushal\n\t pushl %ebp\n\t pushl 0x18(%ebx)\n\t call _gt_local_slot\n\t addl $8, %esp\n\t movl %eax, _g_gt_ret\n\t popal\n\t"
+    "cmpl $0, _g_gt_ret\n\t je 3f\n\t movl _g_gt_ret, %esi\n\t pushl $0x1EF6C6\n\t ret\n\t"
+    "3: cmpw $0, 0x34(%ebx)\n\t jne 1f\n\t"
+    "cmpl $0x0A6DE845, %ecx\n\t je 2f\n\t cmpl $0x15A3164E, %ecx\n\t je 2f\n\t"
+    "1: pushl $0x1EF676\n\t ret\n\t 2: pushl $0x1EF696\n\t ret"); }
+/* Dec 7 (user's screenshot: the host's WAITING FOR PEERS list shows "Xbox 1 (Host) / Your Xbox Console"): the consoles in that list are
+   named by gamer tag. Labels set at 0xF3270 (the host's own), 0xF32BA (the host, on a client) and 0xF34A7 ("Xbox %d", with "Your Xbox
+   Console" under this PC's own) go through gt_text: "Xbox N" becomes this PC's tag on its own console, and on another the name of a
+   session player on another PC (their tag when they have this version), in session order; a label stays as it is when no name is known. */
+static u16 g_gt_lbl[300];
+static int g_gt_own = 0;   /* this PC's console number, once seen */
+static int gt_match(const u16 *t, const char *p) { for (int i = 0; p[i]; i++) if (t[i] != (u8)p[i]) return 0; return 1; }
+__attribute__((used)) u16 *__cdecl gt_text(const u16 *t) {
+    gt_load(); if (!t || !readable((void *)t, 16) || !gt_match(t, "Xbox ") || t[5] < '1' || t[5] > '9') return 0;
+    int N = 0, i = 5; while (t[i] >= '0' && t[i] <= '9' && i < 8) N = N * 10 + t[i++] - '0';
+    const u16 *rest = t + i; int own = 0; for (int k = 0; rest[k] && k < 200; k++) if (gt_match(rest + k, "Your Xbox")) { own = 1; break; }
+    u16 nm[64]; int L = 0;
+    if (own) { g_gt_own = N; if (!g_gt_len) return 0; for (; L < g_gt_len; L++) nm[L] = (u8)g_gt[L]; }
+    else {   /* the other PCs' players, in session order; the k-th other console gets the k-th */
+        u8 *ss = g_gt_sess; if (!ss) return 0; const u16 *R[8]; int nr = 0;
+        for (u32 n = 1; n <= 8; n++) { u16 *w = (u16 *)(ss + (n - 1) * 0x598 + 0x670); if (!readable(w, 0x80) || !w[0] || gt_player_local(n)) continue; R[nr++] = w; }
+        if (!nr) return 0; int k = nr == 1 ? 0 : (N - 1) - (g_gt_own && g_gt_own < N ? 1 : 0); if (k < 0 || k >= nr) return 0;
+        for (; L < 63 && R[k][L]; L++) nm[L] = R[k][L]; }
+    int q = 0; for (int j = 0; j < L; j++) g_gt_lbl[q++] = nm[j]; for (int k = 0; rest[k] && q < 298; k++) g_gt_lbl[q++] = rest[k]; g_gt_lbl[q] = 0;
+    static u32 nl; if (nl++ < 12) { out("  [gamertag] console "); dec((u32)N); out(own ? " (this PC)" : " (other PC)"); out(" labelled with its player's name\r\n"); }
+    return g_gt_lbl; }
+__attribute__((naked)) static void gt_label_stub(void) { __asm__ volatile(   /* in place of a call to UIText_SetText (0x10A7D0: esi = control, edi = text) */
+    "pushal\n\t pushl %edi\n\t call _gt_text\n\t addl $4, %esp\n\t movl %eax, _g_gt_ret\n\t popal\n\t"
+    "cmpl $0, _g_gt_ret\n\t je 1f\n\t pushl %edi\n\t movl _g_gt_ret, %edi\n\t movl $0x10A7D0, %eax\n\t call *%eax\n\t popl %edi\n\t ret\n\t"
+    "1: pushl $0x10A7D0\n\t ret"); }
+static void gt_hooks(void) {
+    int n = 0; static const u32 cs[2] = {0x7CE1C, 0x7D0AE};
+    for (int i = 0; i < 2; i++) { u8 *p = (u8 *)cs[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x1ED1F0) { *(s32 *)(p + 1) = (s32)((u32)gt_send_stub - (cs[i] + 5)); n++; } }
+    { u8 *p = (u8 *)0x1EE44C; static const u8 e[17] = {0x8B,0x47,0x0C,0x3D,0x45,0xE8,0x6D,0x0A,0x74,0x18,0x3D,0x4E,0x16,0xA3,0x15,0x74,0x11}; int ok = 1; for (int k = 0; k < 17; k++) if (p[k] != e[k]) ok = 0;
+        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)gt_name_stub1 - (0x1EE44C + 5); for (int k = 5; k < 17; k++) p[k] = 0x90; n += 10; } }
+    { u8 *p = (u8 *)0x1EF666; static const u8 e[16] = {0x81,0xF9,0x45,0xE8,0x6D,0x0A,0x74,0x28,0x81,0xF9,0x4E,0x16,0xA3,0x15,0x74,0x20}; int ok = 1; for (int k = 0; k < 16; k++) if (p[k] != e[k]) ok = 0;
+        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)gt_name_stub2 - (0x1EF666 + 5); for (int k = 5; k < 16; k++) p[k] = 0x90; n += 100; } }
+    { static const u32 ls[3] = {0xF3270, 0xF32BA, 0xF34A7};   /* the console labels */
+        for (int i = 0; i < 3; i++) { u8 *p = (u8 *)ls[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x10A7D0) { *(s32 *)(p + 1) = (s32)((u32)gt_label_stub - (ls[i] + 5)); n += 1000; } } }
+    out("Gamer tag hooks: "); dec((u32)n); out(" (3112 = all)\r\n"); gt_load(); }
+/* ---- Dec 7: the lobby roster (user: "a player roster on the right side ... add a ready up option") ----
+   While this PC's WAITING FOR PEERS screen (0xE3366B5D, the co-op lobby) is open, each session player's record (the game's own, the same on
+   every PC: [[0x469B58] + 8] vfunc 0x130 (n), n = 1..8) goes to RING ui[16..] for the viewer (bfgl.c roster_draw). Record: +0 flags (1 joined,
+   0x20 ready = accepted his profile and character: the host's launch waits for every joined player to be ready, 0xF2C60), +8 console (0 = the
+   host's), +0x10 character (name hash), +0x18 name, +0x98 team (4 none; Dec 14: taken for the hero before). Code: lobby.h. This PC's own players show the gamer tag. */
+#define LOBBY_MENU 0xE3366B5Du
+static u8 *lobby_rec(u32 n) {
+    u8 *top = *(u8 **)0x469B58; if (!top || !readable(top + 8, 4)) return 0; u8 *o = *(u8 **)(top + 8); if (!o || !readable(o, 4)) return 0;
+    u32 *vt = *(u32 **)o; if (!vt || !readable(vt + 0x130 / 4, 4)) return 0; u32 fn = vt[0x130 / 4]; if (fn < 0x10000 || fn > 0x400000) return 0;
+    u8 *r = ((u8 *(__thiscall *)(void *, u32))fn)(o, n); return r && readable(r, 0xA8) ? r : 0; }
+/* the 27 player weapons (mk_aslt, lshot_75, kman_auto, pu_cutter, therm_sweeper: names of ours, the game only has their hashes) (names and their hashes, as in the object types) */
+static const u32 g_wpn_hash[27] = {0xe671e0f8, 0x0a6efa4f, 0xf9d9c089, 0xfc8af8aa, 0xe93533d1, 0xeae7f2e3, 0x08ae4782, 0x1545a4e4, 0xea241276, 0xe9be70f0, 0x197bfb0e, 0x1c8e42e0, 0x054f7143, 0xfa1e9bc8, 0xffee5e70, 0xfa9e169d, 0x0c3db625, 0xf14691fc, 0x096d03f6, 0xe5721941, 0xed3f6b0c, 0x16c52387, 0x1b0310e6, 0x13961ba4, 0x0629d0df, 0x160ad066, 0x0781db47};
+static const char *const g_wpn_name[27] = {"bio_pistol", "laser_pistol", "particle_pistol", "sonic_pistol", "standard_pistol", "kman_auto", "bio_rifle", "cutter_rifle", "energy_rifle", "grenade_rifle", "laser_rifle", "particle_rifle", "rail_rifle", "sonic_rifle", "standard_rifle", "standard_shotgun", "mk_aslt", "lshot_75", "bio_cannon", "laser_cannon", "missile_cannon", "particle_cannon", "rail_cannon", "sonic_cannon", "standard_cannon", "pu_cutter", "therm_sweeper"};
+/* Dec 7-8 (lobby stage 3): EDIT CLASS - each hero's two starting weapons, chosen from the weapon types the hero may carry (the game's own
+   limit-weapon rules: Tex rifle/cannon + rifle/cannon, Brutus rifle + rifle/cannon, Hawk pistol + rifle, Flint rifle + pistol).
+   Where: when a mission sets up the squad, 0x884B0 copies the hero type's weapons (type +0x2D4 / +0x2D8, name hashes) into the squad
+   record (+0x10 / +0x14); the hook at 0x8857D (lo_stub) puts the chosen ones there instead, if the level has them (0x160DA0 = the
+   object-type lookup by hash). Later chapters keep what the squad carried, as before. The hero is told by its default pair.
+   Choices: loader\loadout.txt (one line per hero: Tex, Brutus, Hawk, Flint; two weapon names, "-" = the usual one).
+   Panel: in the co-op lobby, H = CHOOSE HERO (A / D: the hero, Space: take it - set_hero, the game's own way; Esc: keep yours), C = EDIT CLASS for
+   this PC's hero (Up/Down slot, Left/Right weapon, C / Enter / Esc done); the viewer
+   draws it (bfgl.c class_draw, RING ui[20..24]). Online the choices are not sent to the other PCs yet, so online the usual weapons stay. */
+#define WP_P 0x3Fu
+#define WP_R 0x3FFC0u
+#define WP_C 0x7FC0000u
+static const u32 g_lo_allow[4][2] = {{WP_R | WP_C, WP_R | WP_C}, {WP_R, WP_R | WP_C}, {WP_P, WP_R}, {WP_R, WP_P}};
+static const int g_lo_def[4][2] = {{10, 24}, {7, 15}, {4, 10}, {14, 1}};
+static int g_lo[4][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}}; static int g_lo_loaded;
+static int lo_index(const char *n, int L) { for (int k = 0; k < 27; k++) { const char *w = g_wpn_name[k]; int i = 0; while (i < L && w[i] && w[i] == n[i]) i++; if (i == L && !w[i]) return k; } return -1; }
+static void lo_load(void) {
+    if (g_lo_loaded) return; g_lo_loaded = 1;
+    HANDLE f = CreateFileA("loadout.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    char b[600]; DWORD n = 0; ReadFile(f, b, sizeof b - 1, &n, 0); CloseHandle(f); b[n] = 0;
+    int h = 0, sl = 0; u32 i = 0;
+    while (i < n && h < 4) { while (i < n && (b[i] == ' ' || b[i] == '\t')) i++;
+        if (b[i] == '\r' || b[i] == '\n') { if (sl) { h++; sl = 0; } i++; continue; }
+        u32 s0 = i; while (i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' && b[i] != '\n') i++;
+        if (sl < 2) { int k = lo_index(b + s0, (int)(i - s0)); g_lo[h][sl] = (k >= 0 && (g_lo_allow[h][sl] >> k & 1)) ? k : -1; sl++; } }
+    out("  [loadout] loaded loadout.txt\r\n"); }
+static void lo_save(void) {
+    static const char *const hero[4] = {"Tex", "Brutus", "Hawk", "Flint"};
+    HANDLE f = CreateFileA("loadout.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return; DWORD w;
+    for (int h = 0; h < 4; h++) { for (int sl = 0; sl < 2; sl++) { const char *n = g_lo[h][sl] >= 0 ? g_wpn_name[g_lo[h][sl]] : "-"; u32 L = 0; while (n[L]) L++; WriteFile(f, n, L, &w, 0); WriteFile(f, " ", 1, &w, 0); }
+        WriteFile(f, "   (", 4, &w, 0); u32 L = 0; while (hero[h][L]) L++; WriteFile(f, hero[h], L, &w, 0); WriteFile(f, ")\r\n", 3, &w, 0); }
+    CloseHandle(f); out("  [loadout] saved loadout.txt\r\n"); }
+static u32 lo_type(u32 h) {   /* the object type with this name hash in the loaded level, or 0 */
+    u32 mgr = *(u32 *)0x469980; if (!mgr || !readable((void *)mgr, 0x10)) return 0; u32 hv = h, r, c = mgr, d = (u32)&hv;
+    __asm__ volatile("pushl $1\n\tpushl $-1\n\tcall *%%edi" : "=a"(r), "+c"(c), "+d"(d) : "D"(0x160DA0u) : "memory", "cc"); return r; }
+void __cdecl lo_pick(u8 *type, u8 *rec) {
+    u32 a = *(u32 *)(type + 0x2D4), b = *(u32 *)(type + 0x2D8); int hero = -1;
+    for (int h = 0; h < 4; h++) if (a == g_wpn_hash[g_lo_def[h][0]] && b == g_wpn_hash[g_lo_def[h][1]]) hero = h;
+    u32 o[2] = {a, b};
+    if (hero >= 0 && !g_online) { lo_load();
+        for (int sl = 0; sl < 2; sl++) { int k = g_lo[hero][sl]; if (k < 0 || k == g_lo_def[hero][sl]) continue;
+            if (lo_type(g_wpn_hash[k])) o[sl] = g_wpn_hash[k]; else { out("  [loadout] "); out(g_wpn_name[k]); out(" is not in this level: the usual weapon\r\n"); } } }
+    *(u32 *)(rec + 0x10) = o[0]; *(u32 *)(rec + 0x14) = o[1];
+    if (hero >= 0) { static const char *const hn[4] = {"Tex", "Brutus", "Hawk", "Flint"}; out("  [loadout] "); out(hn[hero]); out(" starts with ");
+        for (int sl = 0; sl < 2; sl++) { int k = -1; for (int j = 0; j < 27; j++) if (g_wpn_hash[j] == o[sl]) k = j; out(k >= 0 ? g_wpn_name[k] : "?"); out(sl ? "" : " + "); }
+        out(g_online ? " (online: the usual weapons)\r\n" : "\r\n"); } }
+__attribute__((naked)) static void lo_stub(void) { __asm__ volatile("pushal\n\tpushl %esi\n\tpushl %eax\n\tcall _lo_pick\n\taddl $8, %esp\n\tpopal\n\tret"); }
+static void lo_hooks(void) {
+    static const u8 want[18] = {0x8B, 0x88, 0xD4, 2, 0, 0, 0x89, 0x4E, 0x10, 0x8B, 0x90, 0xD8, 2, 0, 0, 0x89, 0x56, 0x14};
+    u8 *p = (u8 *)0x8857D; for (int i = 0; i < 18; i++) if (p[i] != want[i]) { out("Edit class: bytes differ\r\n"); return; }
+    p[0] = 0xE8; *(s32 *)(p + 1) = (s32)((u32)lo_stub - 0x88582); for (int i = 5; i < 18; i++) p[i] = 0x90; out("Edit class: starting weapons from loadout.txt\r\n"); }
+static u8 *cur_gun(u8 *c); static void fo(float v);
+/* the panel (co-op lobby, this PC's character) */
+#define PROFILES_MENU 0x14761942u   /* the PROFILES screen (its X = the game's delete) */
+static int profiles_menu(void) { u8 *mo = menu_top(); return mo && readable(mo + 0x24, 4) && *(u32 *)(mo + 0x24) == PROFILES_MENU; }
+#include "bfhash.h"
+/* Dec 8 (user: "add a rename, bind it to R", the profile's name): RENAME PROFILE. The game opens a profile's save by its NAME (XCreateSaveGame
+   0x2F3CBE: the folder is made from the name), names new ones itself (PLAYER001...; 0x6E310) and lists them with XFindFirst/NextSaveGame
+   (0x2F3FF1 / 0x2F40F8, name = wide text at find data +0x244). So a save keeps its real name on disk and loader\profile_names.txt
+   ("real|shown" lines) gives the name shown: the game's 10 calls of these four functions (and XDeleteSaveGame 0x2F3F21) go through
+   pn_* below, which swap shown -> real on the way in and real -> shown on the way out. A name shown earlier in this run (alias) still
+   leads to its save, for a game that still holds it. A new save whose name is the hidden real name of a renamed one gets another
+   real name. */
+#define PN_MAX 32
+typedef struct { char real[32], disp[32], alias[4][32]; } PName;
+static PName g_pn[PN_MAX]; static int g_pn_n = -1;
+static int pn_weq(const u16 *w, const char *a) { if (!w || !*a) return 0; int i = 0; for (; a[i]; i++) if (w[i] != (u8)a[i]) return 0; return w[i] == 0; }
+static int pn_seq(const char *x, const char *y) { while (*x && *x == *y) { x++; y++; } return *x == *y; }
+static void pn_cpy(char *d, const char *s0, int n) { int i = 0; for (; s0[i] && i < n - 1; i++) d[i] = s0[i]; d[i] = 0; }
+static void pn_load(void) {
+    if (g_pn_n >= 0) return; g_pn_n = 0;
+    HANDLE f = CreateFileA("profile_names.txt", 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) return;
+    static char t[4096]; DWORD n = 0; ReadFile(f, t, sizeof t - 1, &n, 0); CloseHandle(f); t[n] = 0;
+    for (char *l = t; *l && g_pn_n < PN_MAX; ) { char *e = l; while (*e && *e != 13 && *e != 10) e++; char c = *e; *e = 0;
+        char *bar = l; while (*bar && *bar != '|') bar++;
+        if (*bar) { *bar = 0; PName *q = &g_pn[g_pn_n]; for (int i = 0; i < 4; i++) q->alias[i][0] = 0; pn_cpy(q->real, l, 32); pn_cpy(q->disp, bar + 1, 32); if (q->real[0] && q->disp[0]) g_pn_n++; }
+        l = c ? e + 1 : e; while (*l == 13 || *l == 10) l++; }
+    out("  [profiles] "); dec((u32)g_pn_n); out(" renamed profiles in profile_names.txt\r\n"); }
+static void pn_save(void) {
+    HANDLE f = CreateFileA("profile_names.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) { out("  [profiles] could not write profile_names.txt\r\n"); return; }
+    static char t[4096]; int q = 0;
+    for (int i = 0; i < g_pn_n; i++) { for (const char *c = g_pn[i].real; *c; c++) t[q++] = *c; t[q++] = '|'; for (const char *c = g_pn[i].disp; *c; c++) t[q++] = *c; t[q++] = 13; t[q++] = 10; }
+    DWORD w; WriteFile(f, t, (DWORD)q, &w, 0); CloseHandle(f); }
+static u16 g_pn_w[32];
+static const u16 *pn_wide(const char *a) { int i = 0; for (; a[i] && i < 31; i++) g_pn_w[i] = (u8)a[i]; g_pn_w[i] = 0; return g_pn_w; }
+static PName *pn_by_shown(const u16 *w) {   /* the entry whose shown name (or an earlier one this run) is w */
+    for (int i = 0; i < g_pn_n; i++) { if (pn_weq(w, g_pn[i].disp)) return &g_pn[i]; for (int k = 0; k < 4; k++) if (pn_weq(w, g_pn[i].alias[k])) return &g_pn[i]; } return 0; }
+typedef u32 (__stdcall *PnCreate)(const char *, const u16 *, u32, u32, char *, u32);
+typedef u32 (__stdcall *Pn2)(const void *, void *);
+__attribute__((used)) static u32 __stdcall pn_create(const char *root, const u16 *name, u32 how, u32 flags, char *path, u32 size) {
+    pn_load(); PnCreate real = (PnCreate)0x2F3CBE; PName *e = pn_by_shown(name);
+    { static u32 nl; if (nl++ < 40 && readable(name, 2)) { out("  [profiles] open save '"); for (int i = 0; i < 31 && name[i]; i++) { char c[2] = {(char)name[i], 0}; out(c); } out("' how "); dec(how); out(e ? " -> real " : " (as is)"); if (e) out(e->real); out("\r\n"); } }
+    if (e) { u32 r = real(root, pn_wide(e->real), how, flags, path, size); out("  [profiles] result "); hex(r); out("\r\n"); return r; }
+    int hidden = 0; for (int i = 0; i < g_pn_n; i++) if (pn_weq(name, g_pn[i].real)) hidden = 1;
+    if (hidden && how == 1 && g_pn_n < PN_MAX) {   /* a NEW save named like a renamed one's real name: it gets a real name of its own */
+        char nm[32]; int L = 0; while (L < 24 && name[L] && !(name[L] >= '0' && name[L] <= '9')) { nm[L] = (char)name[L]; L++; }
+        for (int n = 1; n < 1000; n++) { nm[L] = (char)('0' + n / 100); nm[L + 1] = (char)('0' + n / 10 % 10); nm[L + 2] = (char)('0' + n % 10); nm[L + 3] = 0;
+            int used = 0; for (int i = 0; i < g_pn_n; i++) if (pn_seq(nm, g_pn[i].real) || pn_seq(nm, g_pn[i].disp)) used = 1; if (used) continue;
+            u32 r = real(root, pn_wide(nm), how, flags, path, size); if (r == 0xB7) continue;
+            if (r == 0) { PName *q = &g_pn[g_pn_n++]; pn_cpy(q->real, nm, 32); for (int k = 0; k < 31 && name[k]; k++) q->disp[k] = (char)name[k], q->disp[k + 1] = 0; for (int k = 0; k < 4; k++) q->alias[k][0] = 0;
+                pn_save(); out("  [profiles] new save "); out(q->disp); out(" kept on disk as "); out(nm); out("\r\n"); }
+            return r; } }
+    { u32 r = real(root, name, how, flags, path, size); out("  [profiles] result "); hex(r); out("\r\n"); return r; } }
+__attribute__((used)) static u32 __stdcall pn_delete(const char *root, const u16 *name) {
+    pn_load(); PName *e = pn_by_shown(name); u32 r = ((Pn2)0x2F3F21)(root, e ? (void *)pn_wide(e->real) : (void *)name);
+    if (r == 0 && e) { out("  [profiles] deleted "); out(e->disp); out("\r\n"); *e = g_pn[--g_pn_n]; pn_save(); }
+    return r; }
+static void pn_shown(u8 *fd) {   /* find data: real name -> the name shown */
+    if (!fd || !readable(fd + 0x244, 64)) return; u16 *w = (u16 *)(fd + 0x244);
+    for (int i = 0; i < g_pn_n; i++) if (pn_weq(w, g_pn[i].real)) { int k = 0; for (; g_pn[i].disp[k] && k < 127; k++) w[k] = (u8)g_pn[i].disp[k]; w[k] = 0; return; } }
+__attribute__((used)) static u32 __stdcall pn_first(const char *root, u8 *fd) { pn_load(); u32 h = ((Pn2)0x2F3FF1)(root, fd); if (h != 0xFFFFFFFFu) pn_shown(fd); return h; }
+__attribute__((used)) static u32 __stdcall pn_next(u32 h, u8 *fd) { u32 r = ((Pn2)0x2F40F8)((void *)h, fd); if (r) pn_shown(fd); return r; }
+static void pn_hooks(void) {
+    static const struct { u32 at, to; void *fn; } c[10] = {
+        {0x7D508, 0x2F3CBE, pn_create}, {0x7D638, 0x2F3CBE, pn_create}, {0x7D778, 0x2F3CBE, pn_create}, {0x7DC3D, 0x2F3CBE, pn_create}, {0x7DFA1, 0x2F3CBE, pn_create},
+        {0x7F59B, 0x2F3CBE, pn_create}, {0x7E0CC, 0x2F3F21, pn_delete}, {0x7E1BD, 0x2F3F21, pn_delete}, {0x7AA1A, 0x2F3FF1, pn_first}, {0x7AA95, 0x2F40F8, pn_next}};
+    for (int i = 0; i < 10; i++) { u8 *p = (u8 *)c[i].at; if (p[0] != 0xE8 || (u32)(c[i].at + 5 + *(s32 *)(p + 1)) != c[i].to) { out("Profile names: call bytes differ, off\r\n"); return; } }
+    for (int i = 0; i < 10; i++) { u8 *p = (u8 *)c[i].at; *(s32 *)(p + 1) = (s32)((u32)c[i].fn - (c[i].at + 5)); }
+    out("Profile names: save calls go through profile_names.txt\r\n"); }
+/* the profiles on disk (folders of u:\ with a profile.xmb), real names from SaveMeta.xbx ("Name=..." in UTF-16) */
+typedef struct { DWORD attr; DWORD t[6]; DWORD hi, lo, r0, r1; char name[260]; char alt[14]; } PnFind;
+static char g_pn_dir[16][16];   /* pn_list: each profile's folder */
+static int pn_list(char real[][32], int max) {
+    IMP HANDLE WINAPI FindFirstFileA(const char *, void *); IMP BOOL WINAPI FindNextFileA(HANDLE, void *); IMP BOOL WINAPI FindClose(HANDLE);
+    static const char base[] = "xbox_hdd\\p1\\UDATA\\4d53001e\\"; PnFind fd; char p[300]; int n = 0, L = 0; while (base[L]) { p[L] = base[L]; L++; } p[L] = '*'; p[L + 1] = 0;
+    HANDLE h = FindFirstFileA(p, &fd); if (h == (HANDLE)-1) return 0;
+    do { if (!(fd.attr & 0x10) || fd.name[0] == '.') continue; int q = L; for (int i = 0; fd.name[i] && q < 250; i++) p[q++] = fd.name[i]; p[q++] = '\\';
+        const char *pm = "profile.xmb"; int q2 = q; for (int i = 0; pm[i]; i++) p[q2++] = pm[i]; p[q2] = 0; if (GetFileAttributesA(p) == 0xFFFFFFFF) continue;
+        const char *sm = "SaveMeta.xbx"; q2 = q; for (int i = 0; sm[i]; i++) p[q2++] = sm[i]; p[q2] = 0;
+        HANDLE f = CreateFileA(p, 0x80000000, 1, 0, 3, 0x80, 0); if (f == (HANDLE)-1) continue; u16 w[64]; DWORD rd = 0; ReadFile(f, w, sizeof w - 2, &rd, 0); CloseHandle(f); w[rd / 2] = 0;
+        int k = 0; while (w[k] && !(w[k] == '=' && k >= 4)) k++; if (!w[k]) continue; k++;
+        int j = 0; while (w[k] && w[k] != 13 && w[k] != 10 && j < 31) real[n][j++] = (char)w[k++]; real[n][j] = 0;
+        if (j && n < max) { int d = 0; for (; fd.name[d] && d < 15; d++) g_pn_dir[n][d] = fd.name[d]; g_pn_dir[n][d] = 0; n++; } } while (n < max && FindNextFileA(h, &fd));
+    FindClose(h); return n; }
+static const char *pn_disp(const char *real) { for (int i = 0; i < g_pn_n; i++) if (pn_seq(real, g_pn[i].real)) return g_pn[i].disp; return real; }
+static int pn_rename(const char *real, const char *nw) {   /* 0 = done, 1 = name taken */
+    char cur[16][32]; int n = pn_list(cur, 16);
+    for (int i = 0; i < n; i++) if (!pn_seq(cur[i], real) && (pn_seq(nw, pn_disp(cur[i])) || pn_seq(nw, cur[i]))) return 1;
+    PName *e = 0; for (int i = 0; i < g_pn_n; i++) if (pn_seq(real, g_pn[i].real)) e = &g_pn[i];
+    if (!e) { if (g_pn_n >= PN_MAX) return 1; e = &g_pn[g_pn_n++]; pn_cpy(e->real, real, 32); pn_cpy(e->disp, real, 32); for (int k = 0; k < 4; k++) e->alias[k][0] = 0; }
+    if (!pn_seq(e->disp, e->real)) { for (int k = 3; k > 0; k--) pn_cpy(e->alias[k], e->alias[k - 1], 32); pn_cpy(e->alias[0], e->disp, 32); }   /* the old shown name still leads here this run */
+    {   /* profile.xmb holds the profile's name as a length byte + UTF-16 (the first value); only those bytes change (no size or checksum) */
+        int di = -1; for (int i = 0; i < n; i++) if (pn_seq(cur[i], real)) di = i;
+        if (di >= 0) { char fp[96]; int q = 0; const char *b0 = "xbox_hdd\\p1\\UDATA\\4d53001e\\"; while (*b0) fp[q++] = *b0++; for (const char *c = g_pn_dir[di]; *c; c++) fp[q++] = *c;
+            const char *pm = "\\profile.xmb"; while (*pm) fp[q++] = *pm++; fp[q] = 0;
+            static u8 x[8192], y[8192]; DWORD rd = 0; HANDLE f = CreateFileA(fp, 0x80000000, 1, 0, 3, 0x80, 0);
+            if (f != (HANDLE)-1) { ReadFile(f, x, sizeof x, &rd, 0); CloseHandle(f);
+                const char *olds[3] = {e->disp, e->real, e->alias[0]}; int at = -1, ol = 0;
+                for (int o = 0; o < 3 && at < 0; o++) { const char *on = olds[o]; int L = 0; while (on[L]) L++; if (!L) continue;
+                    for (DWORD i = 0; i + 1 + 2 * L <= rd && at < 0; i++) { if (x[i] != 2 * L) continue; int ok = 1; for (int c = 0; c < L && ok; c++) ok = x[i + 1 + 2 * c] == (u8)on[c] && x[i + 2 + 2 * c] == 0; if (ok) { at = (int)i; ol = L; } } }
+                int L = 0; while (nw[L]) L++;
+                if (at >= 0 && rd >= 0x10 && x[0] == 'B' && x[1] == 'X') { DWORD m = 0; for (int i = 0; i < at; i++) y[m++] = x[i]; y[m++] = (u8)(2 * L); for (int c = 0; c < L; c++) { y[m++] = (u8)nw[c]; y[m++] = 0; }
+                    for (DWORD i = (DWORD)at + 1 + 2 * ol; i < rd; i++) y[m++] = x[i];
+                    if (*(u32 *)(y + 0xC)) { *(u32 *)(y + 0xC) = 0; *(u32 *)(y + 0xC) = bfh_hash(y, m); }   /* the file's checksum (game hash over the file, this field 0) */
+                    HANDLE g = CreateFileA(fp, 0x40000000, 0, 0, 2, 0x80, 0); if (g != (HANDLE)-1) { DWORD w; WriteFile(g, y, m, &w, 0); CloseHandle(g); out("  [profiles] profile.xmb name changed\r\n"); } }
+                else out("  [profiles] profile.xmb: name not found, left alone\r\n"); } } }
+    pn_cpy(e->disp, nw, 32);
+    out("  [profiles] "); out(real); out(" now shown as "); out(nw); out("\r\n");
+    if (pn_seq(e->disp, e->real)) { int z = 0; for (int k = 0; k < 4; k++) if (e->alias[k][0]) z = 1; if (!z) *e = g_pn[--g_pn_n]; }
+    pn_save(); return 0; }
+static void rn_screen(u16 *pb, u8 *an, XSTATE *s) {   /* R on the PROFILES screen: which profile (Left / Right), the new name (typed), Enter saves, Esc cancels */
+    static int open, need_release, cur, n, len, err; static char real[16][32], nm[16]; static u8 prev[256]; static u32 close_until;
+    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount();
+    if (close_until && (s32)(close_until - now) > 0) { *pb = 0;   /* Dec 9: close_until starts at 0: unchecked, a PC up over 24.8 days lost ALL input (friend, v0.123) */ for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; return; }
+    if (!profiles_menu()) { if (open) { open = 0; ui[28] = 0; } ui[39] = 0; return; }
+    ui[39] = open ? 0 : now | 1;   /* the viewer's "R  Rename" hint */
+    u8 down[256]; for (int k = 1; k < 256; k++) down[k] = (u8)key(k);
+    if (open) { if (g_padm & (1u << PB_A | 1u << PB_START)) down[0x0D] = 1; if (g_padm >> PB_B & 1) down[0x1B] = 1; if (g_padm >> PB_LEFT & 1) down[0x25] = 1; if (g_padm >> PB_RIGHT & 1) down[0x27] = 1; }
+    #define RN_PRESSED(k) (down[k] && !prev[k])
+    pn_load();
+    if (!open) { if (RN_PRESSED('R')) { n = pn_list(real, 16); if (n) { open = 1; need_release = 1; cur = 0; err = 0; len = 0; const char *d = pn_disp(real[0]); while (d[len] && len < 15) { nm[len] = d[len]; len++; } nm[len] = 0; out("  [profiles] rename opened\r\n"); }
+            else out("  [profiles] rename: no profiles found on disk\r\n"); } }
+    else {
+        int any = 0; for (int k = 1; k < 256; k++) if (down[k] && k != 0x10 && k != 0xA0 && k != 0xA1) any = 1;
+        if (need_release) { if (!any) need_release = 0; }
+        else { int shift = down[0x10] || down[0xA0] || down[0xA1], pick = -1;
+            for (int k = 1; k < 256; k++) if (RN_PRESSED(k)) { char c = 0;
+                if (k >= 'A' && k <= 'Z') c = (char)(shift ? k : k + 32); else if (k >= '0' && k <= '9') c = (char)k; else if (k >= 0x60 && k <= 0x69) c = (char)('0' + k - 0x60);
+                else if (k == 0x20) c = ' '; else if (k == 0xBD || k == 0x6D) c = shift && k == 0xBD ? '_' : '-'; else if (k == 0xBE || k == 0x6E) c = '.';
+                if (c) { if (len < 15 && !(c == ' ' && !len)) { nm[len++] = c; nm[len] = 0; err = 0; } }
+                else if (k == 0x08) { if (len) nm[--len] = 0; err = 0; }
+                else if (k == 0x25) pick = (cur + n - 1) % n; else if (k == 0x27) pick = (cur + 1) % n;
+                else if (k == 0x0D) { while (len && nm[len - 1] == ' ') nm[--len] = 0;
+                    if (!len) err = 2; else if (pn_seq(nm, pn_disp(real[cur]))) { open = 0; close_until = now + 200; }
+                    else if (pn_rename(real[cur], nm)) err = 1; else { open = 0; close_until = now + 200; err = 3; } }
+                else if (k == 0x1B) { open = 0; close_until = now + 200; out("  [profiles] rename cancelled\r\n"); } }
+            if (pick >= 0) { cur = pick; err = 0; len = 0; const char *d = pn_disp(real[cur]); while (d[len] && len < 15) { nm[len] = d[len]; len++; } nm[len] = 0; } }
+        *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
+    #undef RN_PRESSED
+    for (int k = 0; k < 256; k++) prev[k] = down[k];
+    if (open) { u8 t[32]; for (int i = 0; i < 32; i++) t[i] = 0; const char *d = pn_disp(real[cur]); for (int i = 0; i < 15 && d[i]; i++) t[i] = (u8)d[i]; for (int i = 0; i < len; i++) t[16 + i] = (u8)nm[i];
+        for (int i = 0; i < 8; i++) ui[30 + i] = (u32)t[i * 4] | (u32)t[i * 4 + 1] << 8 | (u32)t[i * 4 + 2] << 16 | (u32)t[i * 4 + 3] << 24;
+        ui[29] = (u32)cur | (u32)n << 8 | (u32)err << 16; ui[28] = now | 1; }
+    else ui[28] = 0; }
+#define SELCHAR_MENU 0xEBAD668Du
+#include "lobby.h"
+static void gt_screen(u16 *pb, u8 *an, XSTATE *s) {
+    static int open, need_release; static u8 prev[256]; static u32 close_until; static char keep[16]; static int keep_len;
+    u32 now = GetTickCount(); u32 *pd = gpu_ui(); if (!pd) return;
+    if (now < close_until) { *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; an[0] = 255; return; }   /* the A press that closes the panel */
+    u8 *mo = menu_top(); if (!mo || *(u32 *)(mo + 0x24) != GT_MENU) { if (open) { open = 0; pd[0] = 0; } return; }
+    gt_load();
+    if (!open) { open = 1; need_release = 1; keep_len = g_gt_len; for (int i = 0; i < 16; i++) keep[i] = g_gt[i]; out("  [gamertag] screen opened\r\n"); }
+    u8 down[256]; int any = 0; for (int k = 1; k < 256; k++) { down[k] = (u8)key(k); if (down[k] && k != 0x10 && k != 0xA0 && k != 0xA1 && k != 0x14) any = 1; }
+    if (g_padm & (1u << PB_A | 1u << PB_START)) down[0x0D] = 1; if (g_padm >> PB_B & 1) down[0x1B] = 1; if (g_padm) any = 1;   /* the controller: save, back (a name needs the keyboard) */
+    if (need_release) { if (!any) need_release = 0; }
+    else {
+        #define GT_PRESSED(k) (down[k] && !prev[k])
+        int shift = down[0x10] || down[0xA0] || down[0xA1];
+        for (int k = 1; k < 256; k++) if (GT_PRESSED(k)) {
+            char c = 0;
+            if (k >= 'A' && k <= 'Z') c = (char)(shift ? k : k + 32);
+            else if (k >= '0' && k <= '9') c = (char)k; else if (k >= 0x60 && k <= 0x69) c = (char)('0' + k - 0x60);
+            else if (k == 0x20) c = ' '; else if (k == 0xBD || k == 0x6D) c = shift && k == 0xBD ? '_' : '-'; else if (k == 0xBE || k == 0x6E) c = '.';
+            if (c) { if (g_gt_len < 15 && !(c == ' ' && !g_gt_len)) { g_gt[g_gt_len++] = c; g_gt[g_gt_len] = 0; } }
+            else if (k == 0x08) { if (g_gt_len) g_gt[--g_gt_len] = 0; }
+            else if (k == 0x0D) { while (g_gt_len && g_gt[g_gt_len - 1] == ' ') g_gt[--g_gt_len] = 0; gt_save(); close_until = now + 150; }
+            else if (k == 0x1B) { g_gt_len = keep_len; for (int i = 0; i < 16; i++) g_gt[i] = keep[i]; close_until = now + 150; out("  [gamertag] closed without saving\r\n"); } }
+        #undef GT_PRESSED
+    }
+    for (int k = 0; k < 256; k++) prev[k] = down[k];
+    pd[1] = (u32)g_gt_len; for (int i = 0; i < 4; i++) { u32 v = 0; for (int b = 0; b < 4; b++) v |= (u32)(u8)g_gt[i * 4 + b] << (b * 8); pd[2 + i] = v; }
+    pd[0] = now | 1;
+    *pb = 0; for (int i = 0; i < 8; i++) an[i] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
+/* Dec 15 (user: "different sliders for controllers, same but separate"): rows 3..5 of the screen, pad_speed.txt. 50 = the game's own stick speed. LOOK; AIM: the
+   aim button held; SCOPE: zoomed in. Applied to the right stick in padmap.h pad_look. */
+static s32 g_psens[3] = {50, 50, 50}; static int g_psens_loaded;
+#define SV(i) ((i) < 3 ? &g_sens[i] : &g_psens[(i) - 3])
+static void psens_load(void) { if (g_psens_loaded) return; g_psens_loaded = 1; s32 v[3]; if (file_nums("pad_speed.txt", v, 3) == 3) for (int i = 0; i < 3; i++) g_psens[i] = v[i] < 1 ? 1 : v[i] > 100 ? 100 : v[i];
+    out("  controller sensitivity: look "); dec(g_psens[0]); out(" aim "); dec(g_psens[1]); out(" scope "); dec(g_psens[2]); out("\r\n"); }
+static void psens_save(void) {
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI WriteFile(HANDLE, const void *, DWORD, DWORD *, void *); IMP BOOL WINAPI CloseHandle(HANDLE);
+    static const char *const nm[3] = {" # controller: look", " # controller: aim", " # controller: scope"}; char t[160]; u32 q = 0;
+    for (int i = 0; i < 3; i++) { u32 v = (u32)g_psens[i]; char d[12]; int z = 0; do d[z++] = (char)(0x30 + v % 10); while (v /= 10); while (z) t[q++] = d[--z]; for (const char *l = nm[i]; *l; l++) t[q++] = *l; t[q++] = 13; t[q++] = 10; }
+    HANDLE f = CreateFileA("pad_speed.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f == (HANDLE)-1) return; DWORD w; WriteFile(f, t, q, &w, 0); CloseHandle(f); }
+u32 pk_milli(int row) {   /* the turn factor x 1000 (50 = 1000, 100 = 3000) */
+    psens_load(); s32 v = g_psens[row]; return (u32)(v <= 50 ? v * 20 : 1000 + (v - 50) * 40); }
 static void ms_screen(u16 *pb, u8 *an, XSTATE *s) {
     static int cur, open, dirty, closing, held_dir; static u32 close_until, t_press, t_rep, seq, t_dirty; static int need_release;
     u32 now = GetTickCount(); u32 *pd = gpu_pad(); if (!pd) return;
-    pause_order();
+    psens_load(); pause_order();
     pd[126] = menu_is_open(0xfdcd29b4u) ? now | 1 : 0;   /* the pause menu (or a screen over it): the viewer keeps the mouse arrow hidden (user), except on the sensitivity screen */
     int dir = (*pb & 1) || s->ly > 16000 ? 1 : (*pb & 2) || s->ly < -16000 ? 2 : (*pb & 4) || s->lx < -16000 ? 3 : (*pb & 8) || s->lx > 16000 ? 4 : 0;
     int go = an[0] > 64 || an[1] > 64 || (*pb & 0x30);   /* A, B (Esc), START (Enter), BACK */
     #define MS_CLEAR { *pb = 0; for (int i_ = 0; i_ < 8; i_++) an[i_] = 0; s->lx = s->ly = s->rx = s->ry = 0; }
     if (now < close_until) { MS_CLEAR an[0] = 255; return; }   /* the A press that closes the panel */
     u8 *mo = menu_top(); if (!mo || *(u32 *)(mo + 0x24) != MS_MENU) {
-        if (open) { open = 0; closing = 0; pd[121] = 0; if (dirty) { dirty = 0; sens_save(); } }
+        if (open) { open = 0; closing = 0; pd[121] = 0; if (dirty) { dirty = 0; sens_save(); psens_save(); } }
         return; }
-    if (!open) { open = 1; cur = 0; closing = 0; dirty = 0; need_release = 1; held_dir = 0; seq = pd[120] >> 16; out("  [sens] screen opened\r\n"); }
+    if (!open) { open = 1; cur = g_ctl ? 3 : 0; closing = 0; dirty = 0; need_release = 1; held_dir = 0; seq = pd[120] >> 16; out("  [sens] screen opened\r\n"); }
     if (need_release) { if (!go && !dir) need_release = 0; go = dir = 0; }
     u32 rq = pd[120]; if (rq >> 16 != seq) { seq = rq >> 16; u32 row = rq >> 8 & 255, val = rq & 255;   /* the mouse */
-        if (row == 255) closing = 1; else if (row < 3) { cur = (int)row; if (val && val <= 100 && g_sens[cur] != (s32)val) { g_sens[cur] = (s32)val; dirty = 1; t_dirty = now; } } }
+        if (row == 255) closing = 1; else if (row < 6) { cur = (int)row; if (val && val <= 100 && *SV(cur) != (s32)val) { *SV(cur) = (s32)val; dirty = 1; t_dirty = now; } } }
     if (go) closing = 1;
     if (closing && !go) { closing = 0; close_until = now + 150; }   /* once the key is up: held, it would go on into the pause menu */
     int step = 0; if (dir != held_dir) { held_dir = dir; t_press = t_rep = now; step = dir != 0; } else if (dir > 2 && now - t_press > 350 && now - t_rep >= 35) { t_rep = now; step = 1; }   /* left / right repeat while held */
-    if (step && dir == 1) cur = cur ? cur - 1 : 2; if (step && dir == 2) cur = cur < 2 ? cur + 1 : 0;
-    if (step && dir > 2) { s32 v = g_sens[cur]; if (v > 100) v = 100; v += dir == 4 ? 1 : -1; if (v < 1) v = 1; if (v > 100) v = 100; if (v != g_sens[cur]) { g_sens[cur] = v; dirty = 1; t_dirty = now; } }
-    if (dirty && now - t_dirty > 700) { dirty = 0; sens_save(); }
-    pd[122] = (u32)cur; for (int i = 0; i < 3; i++) pd[123 + i] = (u32)g_sens[i]; pd[121] = now | 1;
+    if (step && dir == 1) cur = cur ? cur - 1 : 5; if (step && dir == 2) cur = cur < 5 ? cur + 1 : 0;
+    if (step && dir > 2) { s32 v = *SV(cur); if (v > 100) v = 100; v += dir == 4 ? 1 : -1; if (v < 1) v = 1; if (v > 100) v = 100; if (v != *SV(cur)) { *SV(cur) = v; dirty = 1; t_dirty = now; } }
+    if (dirty && now - t_dirty > 700) { dirty = 0; sens_save(); psens_save(); }
+    pd[122] = (u32)cur; for (int i = 0; i < 3; i++) { pd[123 + i] = (u32)g_sens[i]; gpu_ui()[228 + i] = (u32)g_psens[i]; } pd[121] = now | 1;
     MS_CLEAR
     #undef MS_CLEAR
 }
+/* ---- the update button (Dec 15): shown by the viewer (bfgl.c upd_draw) on every menu before a mission: ui[237] = tick | 1. Pressed (ui[236], a click; or the controller's
+   View / Share held for 0.8 s) with a newer version there (ui[232] = 2): update_request.txt, and the game closes; play.bat then runs update.ps1, which downloads and
+   installs it and starts the game again. Only in an installed copy (play.bat and update.ps1 beside the loader). ---- */
+static void upd_poll(int play) {
+    u32 *ui = gpu_ui(); if (!ui) return; u32 now = GetTickCount(); static u32 seq, held, done, last; static int init; if (!init) { init = 1; seq = ui[236]; }
+    if (ui[232] != last) { last = ui[232]; out("  [update] "); if (last == 2) { char v[9]; for (int i = 0; i < 8; i++) v[i] = (char)(ui[234 + i / 4] >> (i % 4 * 8)); v[8] = 0; out("a newer version: "); out(v); out("\r\n"); } else out(last == 1 ? "this is the newest version\r\n" : "could not ask for the newest version\r\n"); }
+    int show = !play && menu_top() && !menu_is_open(0xfdcd29b4u) && !menu_is_open(LOBBY_MENU) && !menu_is_open(GT_MENU) && !menu_is_open(KB_MENU) && !menu_is_open(MS_MENU);
+    ui[237] = show ? now | 1 : 0; if (!show) { held = 0; seq = ui[236]; return; }
+    int go = ui[236] != seq; seq = ui[236]; if (g_padm == 1u << PB_BACK) { if (!held) held = now | 1; else if (now - held > 800) go = 1; } else held = 0;
+    if (!go || ui[232] != 2 || done) return; done = 1;
+    if (GetFileAttributesA("play.bat") == 0xFFFFFFFF || GetFileAttributesA("update.ps1") == 0xFFFFFFFF) { out("  [update] UPDATE NOW pressed, but this is not an installed copy: nothing done\r\n"); ui[238] = 2; return; }
+    IMP HANDLE WINAPI CreateFileA(const char *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE); IMP BOOL WINAPI CloseHandle(HANDLE);
+    out("  [update] UPDATE NOW: the game closes, update.ps1 goes on\r\n"); ui[238] = 1;
+    HANDLE f = CreateFileA("update_request.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f != (HANDLE)-1) CloseHandle(f);
+    f = CreateFileA("stop_loader.txt", 0x40000000, 0, 0, 2, 0x80, 0); if (f != (HANDLE)-1) CloseHandle(f); }
 void sync_poll(void);
 static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
     menu_probe();
     pc_read(); PCSTATE p = g_pc; int have = g_pc_ok;   /* from the viewer */
     u16 b = 0; u8 an[8] = {0};
-    if (have) {
+    int play = 0; { u32 *pd = gpu_pad(); if (pd && pd[55]) play = (s32)(GetTickCount() - pd[55]) < 300; }   /* in play = the camera heartbeat pad[55] seen in the last 0.3 s */
+    if (play && g_online && menu_is_open(0xfdcd29b4u)) play = 0;   /* online the match goes on behind the player's own pause menu */
+    pm_poll(&p, have); if (have && play && g_inmode == 1) { have = 0; u8 *z = (u8 *)&p; for (u32 i = 0; i < sizeof p; i++) z[i] = 0; }   /* KEYBOARD AND MOUSE chosen: the controller only works the menus */
+    short pad_ly = have ? p.ly : 0;
+    if (have) pm_apply(&p, play, &b, an);
+    if (0) {
         b = p.buttons & 0xFF;   /* d-pad, START, BACK, stick clicks: the same bits */
         an[0] = (p.buttons & 0x1000) ? 255 : 0; an[1] = (p.buttons & 0x2000) ? 255 : 0;
         an[2] = (p.buttons & 0x4000) ? 255 : 0; an[3] = (p.buttons & 0x8000) ? 255 : 0;
@@ -360,13 +752,13 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
         an[5] = (p.buttons & 0x0100) ? 255 : 0;   /* white = left shoulder */
         an[6] = p.lt; an[7] = p.rt;
     }
-    s->lx = p.lx; s->ly = p.ly; s->rx = p.rx; s->ry = p.ry;
+    pad_look(&p, play);
+    s->lx = p.lx; s->ly = p.ly; s->rx = p.rx; s->ry = p.ry; if (g_ctl && play) s->rx = s->ry = 0;   /* (the right stick is the mouse now) */
     { void menu_sel_probe(void); menu_sel_probe(); }   /* Milestone 103 probe (menusel.txt) */
     {   /* the keyboard, through the key bindings (Milestone 96); Enter is always START as well */
         if (kb_key(KB_DUP)) b |= 1; if (kb_key(KB_DDOWN)) b |= 2; if (kb_key(KB_DLEFT)) b |= 4; if (kb_key(KB_DRIGHT)) b |= 8;
         /* Esc: START (pause) in gameplay, B (Back) in the menus (user). Gameplay = the camera heartbeat pad[55] seen in the last 0.3 s */
-        static u32 esc_mode; int esc = key(0x1B), play = 0; { u32 *pd = gpu_pad(); if (pd && pd[55]) play = (s32)(GetTickCount() - pd[55]) < 300; }
-        if (play && g_online && menu_is_open(0xfdcd29b4u)) play = 0;   /* online the match goes on behind the player's own pause menu */
+        static u32 esc_mode; int esc = key(0x1B);
         if (!esc) esc_mode = 0; else if (!esc_mode) esc_mode = play ? 1 : 2;   /* decided when pressed, kept while held */
         if (esc_mode == 1 || key(0x0D)) b |= 0x10; if (kb_key(KB_BACKBTN)) b |= 0x20; if (kb_key(KB_L3)) b |= 0x40; if (kb_key(KB_R3)) b |= 0x80;
         if (kb_key(KB_A)) an[0] = 255; if (kb_key(KB_B) || esc_mode == 2) an[1] = 255;
@@ -374,7 +766,8 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
         if (key(0x88)) b |= 1; if (key(0x89)) b |= 2; if (key(0x8A)) an[0] = 255; if (key(0x8B)) an[1] = 255; if (kb_key(KB_Y)) an[3] = 255;
         {   /* X does both reload and pick up / use (the game picks up when the reticle's object can be). Reload presses X with that
                object hidden from the game, so it always reloads; Interact (E by default) presses X with it kept, and only when there is one */
-            int r = kb_key(KB_X), e = kb_key(KB_INTERACT) && interact_target(); if (r || e) an[2] = 255; g_x_src = r ? 1 : e ? 2 : 0; }
+            int r = kb_key(KB_X) && (play || !profiles_menu()), e = kb_key(KB_INTERACT) && (!play || interact_target());   /* Dec 8 (user): in the menus E is X, as their hints show (Edit profile) */ if (r || e) an[2] = 255; g_x_src = r ? 1 : e ? 2 : 0;
+            static int px; if (!(g_ctl && play && an[2] > 30)) px = 0; else if (!r && !e) { if (!px) px = interact_target() ? 2 : 1; g_x_src = px; } }   /* the controller's X: picks up when something is there, else reloads */
         if (kb_key(KB_BLACK)) an[4] = 255; if (kb_key(KB_WHITE)) an[5] = 255; if (kb_key(KB_LT)) an[6] = 255; if (kb_key(KB_RT)) an[7] = 255;
         if (kb_key(KB_LEFT) || kb_key(KB_RIGHT)) s->lx = axis(kb_key(KB_LEFT), kb_key(KB_RIGHT)); if (kb_key(KB_FWD) || kb_key(KB_BACKW)) s->ly = axis(kb_key(KB_BACKW), kb_key(KB_FWD));
         if (key('J') || key('L')) s->rx = axis(key('J'), key('L')); if (key('I') || key('K')) s->ry = axis(key('K'), key('I'));
@@ -441,12 +834,22 @@ static u32 NTAPI XInputGetState_(u32 h, XSTATE *s) { sync_poll();
                 for (u32 o = 0x100; o < 0x860; o += 4) { float f = *(float *)(c + o); if (f > 0.3f && f < 12.0f) { s32 w = (s32)(f * 100); out(" "); hex(o); out("="); dec((u32)w); } }
                 out("\r\n"); n++; } tl = t; px = p[0]; pz = p[2]; } } }
     { extern u32 g_seq_on; void seq_add(u32); if (g_seq_on) seq_add(2); }
+    auto_zoom(&b, play);
+    crouch_toggle(&b, an, play);   /* Dec 15 (user): crouch is on / off, for the keys and the controller */
+    if (!g_mouse_on) { extern u32 g_aiming; extern float g_pose_t; g_aiming = 0; g_pose_t = 0; }   /* both are only kept up by the mouse's code */
     {   extern u32 g_sprinting, g_aiming; int moving = s->ly > 8000;   /* Milestone 95: sprint only forward (diagonals forward too), not back or sideways */
         {   /* Milestone 93: shooting (left button) also stops the sprint, and keeps it off for 0.5 s after the last shot */
-            int view_key(int); static u32 tshot; if (g_mouse_on && view_key(0x01)) tshot = GetTickCount();
+            int view_key(int); static u32 tshot; if ((g_mouse_on && view_key(0x01)) || an[7] > 30) tshot = GetTickCount();
             int shooting = tshot && GetTickCount() - tshot < 500;
-            { int lock_mode_ext(void); g_sprinting = kb_key(KB_SPRINT) && moving && !(g_mouse_on && g_aiming) && !shooting && !lock_mode_ext(); } } }   /* no sprint during a special (it shook the lock-on view) */
+            { int lock_mode_ext(void), scoped_ext(void); int want = kb_key(KB_SPRINT) != 0; if (want && moving) { if (g_crouch) b &= ~0x40; g_crouch = 0; }
+              if (g_ctl && play && pad_ly > 20000 && !g_crouch && !scoped_ext()) want = 1;   /* Dec 15 (user): the controller always sprints: the stick pushed well forward */
+              g_sprinting = want && moving && !(g_mouse_on && g_aiming) && !shooting && !g_zooming && !lock_mode_ext(); } } }   /* no sprint during a special (it shook the lock-on view) */
+    upd_poll(play);   /* Dec 15: UPDATE NOW */
     ms_screen(&b, an, s);   /* Dec 2: the MOUSE SENSITIVITY screen */
+    gt_screen(&b, an, s);   /* Dec 6: the GAMER TAG screen */
+    lobby_feed();   /* Dec 7: the lobby roster */
+    class_screen(&b, an, s);   /* Dec 8: EDIT CLASS in the lobby */
+    rn_screen(&b, an, s);   /* Dec 8: RENAME PROFILE (R on the PROFILES screen) */
     kb_screen(&b, an, s);   /* Milestone 96: the KEY BINDINGS screen owns the keyboard while it is open */
     {   /* testing aid: while loader\auto_press.txt exists, START + A are tapped for 0.2 s every 4 s */
         static u32 t_chk, on; u32 t = GetTickCount();
@@ -503,6 +906,7 @@ __attribute__((naked)) static void gamma_stub(void) { __asm__ volatile("pushl %e
    reticule's tracking ring calls them with the enemy (0x158240). For the player, while the mouse is captured, they
    now run with target 0. The player is the character 0x11E570 is called for from CharacterType_HandlePlayerInput.
    loader\aimassist.txt keeps the game's own behaviour. */
+u32 g_mouse_back;   /* the mouse was off (the controller played) */
 void *g_player_char; u32 g_mouse_on, g_lock_hits, g_lock_calls;
 /* direct mouse look (Milestone 87): through the stick the game caps turning at the character's turn rate (1.57 rad/s),
    so fast mouse movements were cut short. Instead, every frame (from the player hook below) the pixels moved since the
@@ -548,14 +952,18 @@ float g_zT[3], g_zM0[3]; u32 g_zT_t; float *g_zsd;
    bray2_wrap), which steered them at the point captured for the first shot - a moving enemy had left it (follow-ups hit the scenery 20-58 m
    away). Now each steered ray re-aims at this character's body centre as it is now, for up to 1 s, while it lives. stalelock.txt = old way. */
 u8 *g_zT_char; u32 g_zT_char_t;
-static int char_is(u8 *q); static u8 *shot_target(void); static int alive_(u8 *q);
+static int char_is(u8 *q); u8 *box_target(void); int box_point(float *T); static float *char_xf(u8 *q); static u8 *shot_target(void); static int alive_(u8 *q);
 static int zt_refresh(void) {   /* returns 1 if a locked burst is live (g_zT updated to the target's current body centre) */
     extern float g_zT[3]; extern u32 g_zT_t; u32 now = GetTickCount();
+    { u8 *box_target(void); u8 *bt = box_target(); if (bt) { g_zT_char = bt; g_zT_char_t = now; } }   /* Dec 6: as long as the box is on someone (the 1 s from the trigger pull ended a held burst's steering) */
     if (!g_zT_char || !g_zT_char_t || now - g_zT_char_t > 1000 || fattr_cached("stalelock.txt") != 0xFFFFFFFF) return 0;
     if (!lock_mode()) { g_zT_char = 0; return 0; }   /* only during Flint's special (not after switching to another character) */
     if (!alive_(g_zT_char) && lock_mode() && fattr_cached("oldenemies.txt") == 0xFFFFFFFF) g_zT_char = shot_target();   /* Dec 2: it died: the burst goes on at the next enemy */
     u8 *t = g_zT_char; if (!char_is(t) || !readable(t + 0x54, 4) || !(*(float *)(t + 0x54) > 0.0f)) { g_zT_char = 0; return 0; }
-    int body_center(u8 *, float *); float B[3]; if (!body_center(t, B)) return 0;
+    float B[3]; if (fattr_cached("bodyaim.txt") != 0xFFFFFFFF) { int body_center(u8 *, float *); if (!body_center(t, B)) return 0; }
+    else if (t == box_target() && box_point(B)) { }   /* the boxed enemy: the part chosen (box_point) */
+    else { float *x = char_xf(t); B[0] = x[9]; B[1] = x[10] + 0.3f; B[2] = x[11];   /* Dec 6: its position now, chest high (the parts lag a moving one), led by 50 ms of its speed */
+        if (readable(t + 0x710, 12)) { float *vv = (float *)(t + 0x710); if (vv[0] == vv[0] && vv[0] * vv[0] + vv[2] * vv[2] < 225.0f) { B[0] += vv[0] * 0.05f; B[2] += vv[2] * 0.05f; } } }
     for (int k = 0; k < 3; k++) g_zT[k] = B[k]; g_zT_t = now | 1; return 1; }   /* + the gun's position and the weapon's stored-direction slot (the trail) */   /* zoomed shot: the point the trail ends at (the hit ray is steered there, bray_wrap) */
 float g_lockcam_yaw, g_lockcam_pitch; int g_lockcam_on; int g_hand_on; u32 g_hand_t;   /* g_hand_on: the lock ended, the camera keeps its direction (g_lockcam_yaw + the mouse) until Flint has turned to it */
    /* the lock camera's direction (cam_build), which Flint follows (mouse_apply) */
@@ -601,6 +1009,13 @@ static void frame_limit(void) {
     s64 T = qf * 1000 / 60000;   /* 16.67 ms */
     if (next && now < next) { while (now < next) { Sleep(0); QueryPerformanceCounter(&now); } }   /* Sleep(0) only: Sleep(1) slept a whole 15.6 ms tick here (game held at ~42) */
     next = (next && now - next < T) ? next + T : now + T; }
+/* Dec 16: in the heaviest views the viewer is a little slower than 60; the game then filled the whole 32 MB queue and everything was shown ~5 frames
+   (80 ms) late. Now the game waits (at most 25 ms a frame) while more than 2 finished pictures are waiting. The same speed, much less delay.
+   nolagcap.txt = off. Log: [lagcap] every 10 s when it waited. */
+static void lag_limit(void) {
+    IMP void WINAPI Sleep(DWORD); int render_gl_behind(void); static u32 nw, ms, tl; u32 t0 = GetTickCount(); if (!tl) tl = t0;
+    if (render_gl_behind() > 2 && fattr_cached("nolagcap.txt") == 0xFFFFFFFF) { while (render_gl_behind() > 2 && GetTickCount() - t0 < 25) Sleep(0); nw++; ms += GetTickCount() - t0; }
+    if (t0 - tl >= 10000) { if (nw) { out("  [lagcap] waits "); dec(nw); out(" ms "); dec(ms); out(" in 10 s\r\n"); } nw = ms = 0; tl = t0; } }
 void mouse_apply(u8 *c) {
     {   /* frame cap (Nov 21): after the speed fixes the game ran ~170 frames/s against a 60 Hz screen; each shown frame was the newest
            of ~3 unevenly spaced ones (choppy aiming) and the viewer fell behind. As on the Xbox: one game frame per screen refresh (the
@@ -612,6 +1027,7 @@ void mouse_apply(u8 *c) {
     g_ctl_tick = GetTickCount(); (void)pose_update;   /* Milestone 93: the RUN/DASH switch is off (DASH is already the run of these characters; switching fought the game's own requests and froze the animation) */
     int view_mouse(s32 *, s32 *); s32 mx, my; view_mouse(&mx, &my); mx += g_fake_dx; my += g_fake_dy;
     static s32 lx, ly, init; static s64 lt, qf; s64 now; if (!qf) QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&now);
+    extern u32 g_mouse_back; static u32 vagain; if (g_mouse_back) { g_mouse_back = 0; init = 0; vagain = 1; }   /* Dec 15: back from the controller: from where the game looks now */
     if (!init || c != g_player_char) { init = 1; lx = mx; ly = my; lt = now; return; }
     float dt = (float)(now - lt) / (float)qf; s32 dx = mx - lx, dy = my - ly; lx = mx; ly = my; lt = now;
     if (dt <= 0.0005f || dt > 0.25f) return;
@@ -619,20 +1035,20 @@ void mouse_apply(u8 *c) {
         if (!lock_mode()) g_forced = 0; else if (g_forced && !char_is(g_forced)) g_forced = 0;
         if (lock_char() && !scoped() && fattr_cached("noswipe.txt") == 0xFFFFFFFF) {   /* a swipe: 60 px of mouse within 0.25 s */
             static s32 acc; static u32 acc_t, cool; u32 nw = GetTickCount(); if (nw - acc_t > 250) { acc = 0; acc_t = nw; } acc += dx;
-            if ((acc > 60 || acc < -60) && nw - cool > 400) { u8 *r = (u8 *)g_rt; u8 *cur = g_forced ? g_forced : (r && readable(r + 0x5D0, 4) ? *(u8 **)(r + 0x5D0) : 0); target_swipe(acc > 0 ? 1 : -1, cur); acc = 0; acc_t = nw; cool = nw; } }
+            s32 far_ = g_ctl ? 900 : 60; if ((acc > far_ || acc < -far_) && nw - cool > 400) { u8 *r = (u8 *)g_rt; u8 *cur = g_forced ? g_forced : (r && readable(r + 0x5D0, 4) ? *(u8 **)(r + 0x5D0) : 0); target_swipe(acc > 0 ? 1 : -1, cur); acc = 0; acc_t = nw; cool = nw; } }
         { s32 adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy; if (adx + ady > 3) { extern u32 g_mouse_move_t; g_mouse_move_t = GetTickCount(); } }   /* mouse input stops the lock */
         u8 *lock_target(void); if (!off0 && lock_target()) { g_yaw_own = 0; g_yaw_off = 0;
             dx = 0; dy = 0; } }   /* locked: the mouse only swipes; the camera turns to the target (cam_build) and Flint follows it (below) */   /* locked: the game's own lock turns Flint (ours on top of it was choppy); the camera follows her */   /* opt-in (locksteer.txt): taking the mouse made aiming choppy */   /* locked: the mouse only swipes; Flint and the camera are steered at the target below */   /* a chosen target: Flint is steered at it below (the mouse only swipes) */   /* (zoomed: the camera follows the lock's aim, not its own zoom yaw) */   /* locked on: the game steers the aim; our pitch and turn fought it (screen shake). nolocksteer.txt = off */
-    int view_key(int); int srow = scoped() ? 2 : view_key(0x02) ? 1 : 0;   /* Dec 2: look, aim (right button) and scope have their own speeds (the pause menu's sliders) */
-    float k = (float)g_sens[srow] * 0.00006f;   /* radians per pixel: 0.003 at 50 */
+    int view_key(int); int srow = scoped() ? 2 : aim_held() ? 1 : 0;   /* Dec 2: look, aim (right button) and scope have their own speeds (the pause menu's sliders) */
+    float k = g_ctl ? 0.0004f /* VS_RAD */ : (float)g_sens[srow] * 0.00006f;   /* radians per pixel: 0.003 at 50 */
     {   /* Milestone 93: slower turning while sprinting (sprintsens.txt: percent, default 50) */
         extern u32 g_sprinting; static u32 pct = 50, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; pct = 50; HANDLE f = CreateFileA("sprintsens.txt", 0x80000000, 1, 0, 3, 0x80, 0);
             if (f != (HANDLE)-1) { char s[8] = {0}; DWORD n = 0; ReadFile(f, s, 7, &n, 0); CloseHandle(f); u32 v = 0; for (DWORD i = 0; i < n && s[i] >= 0x30 && s[i] <= 0x39; i++) v = v * 10 + (s[i] - 0x30); if (v) pct = v; } }
-        { extern u32 g_sprint_pct; g_sprint_pct = pct; } if (g_sprinting) k *= (float)pct * 0.01f;
+        { extern u32 g_sprint_pct; g_sprint_pct = g_ctl ? 100 : pct; if (g_sprinting) k *= (float)g_sprint_pct * 0.01f; }   /* (the controller always sprints: full speed) */
         { static u32 tl2; u32 n2 = GetTickCount(); if (g_sprinting && n2 - tl2 > 3000) { tl2 = n2; out("  [sens] sprinting: mouse x"); dec(pct); out("%\r\n"); } } }
     /* aim mode (Milestone 87): right button held = the game's zoom (Character_DoAction 16 = zoom in one level, 19 = zoom
        out; zoom level at +0x7A8; weapons without a scope have none) and a slower mouse */
-    { int view_key(int); extern u32 g_aiming; static u32 fa, tfa; u32 nf = GetTickCount(); if (nf - tfa > 1000) { tfa = nf; fa = fattr_cached("forceaim.txt") != 0xFFFFFFFF; } g_aiming = view_key(0x02) || fa; }   /* forceaim.txt: test */   /* right button: our aim state (camera, see view_adjust) */
+    { int view_key(int); extern u32 g_aiming; static u32 fa, tfa; u32 nf = GetTickCount(); if (nf - tfa > 1000) { tfa = nf; fa = fattr_cached("forceaim.txt") != 0xFFFFFFFF; } g_aiming = aim_held() || fa; }   /* forceaim.txt: test */   /* right button: our aim state (camera, see view_adjust) */
     /* turning: 1:1 with the mouse, but at most 7 rad/s; faster swipes are spread over the next frames (backlog <= 1.5 rad)
        so the body and the camera keep up */
     static float pend; pend += (float)(dx * g_yaw_sign) * k; if (g_zoom_t) g_zmouse += (float)(dx * g_yaw_sign) * k; if (pend > 3.0f) pend = 3.0f; if (pend < -3.0f) pend = -3.0f;
@@ -650,7 +1066,7 @@ void mouse_apply(u8 *c) {
     {   /* Milestone 93: the view pitch is ours (g_view_pitch, the mouse); the character's aim pitch follows it, except while
            sprinting, when it eases up to ~55 degrees so the aim IK raises the gun. The camera is built from the view pitch. */
         extern float g_view_pitch, g_sprint_t, g_pose_t; extern u32 g_sprinting; static u32 vinit; static u8 *vc;
-        if (!vinit || vc != c) { vinit = 1; vc = c; g_view_pitch = *(float *)(c + 0x5F4); }
+        if (!vinit || vc != c || vagain) { vagain = 0; vinit = 1; vc = c; g_view_pitch = *(float *)(c + 0x5F4); }
         g_view_pitch += (float)(-dy * g_pitch_sign) * k;
         {   /* zoom on our camera: zoomed in, our camera's eye eases from the shoulder to the scope's eye (cam_build), its direction stays ours.
                On zoom-in the view eases onto the world point that was under the reticle (pitch: g_view_pitch; yaw: the camera's own yaw,
@@ -766,7 +1182,7 @@ void net_apply(u8 *pl, u8 *c); extern u32 g_online;
 void move_hook(u8 *pl, u8 *c) {
     int rep_nolocal(void); int mine = move_mine(pl, c); if (mine) g_player_char = rep_nolocal() ? 0 : c;
     if (g_online) { net_apply(pl, c); return; }
-    if (mine && g_mouse_on) mouse_apply(c); }
+    if (mine) { extern u32 g_mouse_back; if (g_mouse_on) mouse_apply(c); else g_mouse_back = 1; } }
 __attribute__((naked)) static void move_stub(void) { __asm__ volatile(
     "movl (%esp), %edx\n\t cmpl $0x1332A0, %edx\n\t jb 1f\n\t cmpl $0x1351C0, %edx\n\t jae 1f\n\t"
     "pushl %eax\n\t pushl %ecx\n\t pushl %ecx\n\t pushl 0x24(%esp)\n\t call _move_hook\n\t addl $8, %esp\n\t popl %ecx\n\t popl %eax\n"
@@ -795,12 +1211,13 @@ static void special_probe(void) {
         out("\r\n"); }
     if (now - tsnap > 200) { tsnap = now; for (u32 i = 0; i < 0x1800; i++) snap[i] = c[i]; } }
 static u32 g_special_drain_ms;
+u32 g_energy_rise_ms;
 static int special_on(void) {   /* the special is on while its energy (player character +0x490, a float, 100 = full) is draining (found by probe) */
     static u32 tl, off, drain_ms; static float last = -1; static void *lastc; u32 now = GetTickCount();
     if (now - tl > 1000) { tl = now; off = fattr_cached("nospeciallock.txt") != 0xFFFFFFFF; }
     u8 *c = (u8 *)g_player_char; if (off || !c || !readable(c + 0x490, 4)) return 0;
     float e = *(float *)(c + 0x490); if ((void *)c != lastc) { lastc = c; last = e; drain_ms = 0; }
-    if (e < last - 0.0001f) drain_ms = now | 1; last = e;
+    if (e < last - 0.0001f) { static u32 ng; if (drain_ms && now - drain_ms > 150 && now - drain_ms < 5000 && ng < 200) { ng++; out("  [drainpause] ms "); dec(now - drain_ms); out("\r\n"); } drain_ms = now | 1; } if (e > last + 0.0001f && e < last + 5.0f) g_energy_rise_ms = now | 1; last = e;   /* (rising slowly: refilling, the special is over; not infinitespecial.txt's jump to 100) */
     { static u32 tlog, nlog; if (now - tlog > 500 && nlog < 400) { tlog = now; nlog++; out("  [energy] char "); hex((u32)c); out(" x1000 "); dec((u32)(e * 1000 + 0.5f)); out(drain_ms && now - drain_ms < 1500 ? " ON" : ""); out(" white "); dec(((g_last_pad[2] >> 8) & 255) > 30); out("\r\n"); } }
     g_special_drain_ms = drain_ms; return drain_ms && now - drain_ms < 1500; }   /* (the energy drops in steps, not every frame) */
 static int special_steady(void) { special_on(); return g_special_drain_ms && GetTickCount() - g_special_drain_ms < 3000; }
@@ -834,16 +1251,34 @@ static int lock_mode(void) { u32 now = GetTickCount(); if (fattr_cached("noflint
     if (now - ut > 3000) { arch_add(g_arch_no, a); out("  [special] this character's special does not lock on: no lock-on handling\r\n"); return 0; } return 1; }   /* a lock-on special: other characters' specials
     (Tex's, ...) got the lock's mouse lock-out, steering, smoothing and sprint ban */
 int lock_mode_ext(void) { return lock_mode(); }
+int scoped_ext(void) { return scoped(); }
 int special_steady_ext(void) { return special_steady(); }   /* for the camera: a short gap between energy steps moved it back and forth (screen shake) */
 static u32 g_lock_ms;   /* when the game last had a lock-on target (during a special) */
 static int locked_now(void) { return g_lock_ms && GetTickCount() - g_lock_ms < 300; }
 static u32 g_lock_t;   /* the lock-on target the game offered during a special */
-u32 aim_is_character(u32 t) { int sp = lock_mode(); if (t) cand_add((u8 *)t); if (t && sp) { g_lock_ms = GetTickCount() | 1; g_lock_t = t; } return !x_held() && !sp; }   /* lock-on: cleared (1) unless X is held or a special is on */
+static int mouse_turning(void) { extern u32 g_mouse_move_t; return GetTickCount() - g_mouse_move_t < 500; }   /* as online (net_turning, 30 steps): while the mouse turns, the special's lock lets go */
+u32 aim_is_character(u32 t) { int sp = lock_mode() && !mouse_turning(); if (t) cand_add((u8 *)t); if (t && sp) { g_lock_ms = GetTickCount() | 1; g_lock_t = t; } return !x_held() && !sp; }   /* lock-on: cleared (1) unless X is held or a special is on */
 u32 g_rt;   /* the reticle's object as the game had it (before it is hidden) */
 static int lock_char_now(void) { extern u8 *g_forced; if (!lock_mode()) return 0; u8 *r = (u8 *)g_rt; if (!r || !readable(r + 0x5D0, 4)) return 0;   /* the targeting object's +0x5D0: the locked character */
     /* (a swiped-to target is used through lock_target; nothing is written into the game's lock any more - that froze it) */
     u8 *q = *(u8 **)(r + 0x5D0); if (!q || q == (u8 *)g_player_char || !readable(q, 0x10)) return 0; u8 *k = *(u8 **)(q + 0xC); int ok = k && readable(k, 8) && *(u32 *)(k + 4) == 3;
     if (ok) { u8 *pc = (u8 *)g_player_char; if (pc && readable(pc + 0xC, 4)) { u32 a = *(u32 *)(pc + 0xC); if (!arch_in(g_arch_lock, a)) { arch_add(g_arch_lock, a); out("  [special] this character's special locks on\r\n"); } } } return ok; }
+/* Dec 6 (user: "I want Flint to aim at whatever the lock-on box is locked on to"): the character the game's targeting object (the reticle's object, type 16) has locked,
+   +0x5D0 - the one the game draws the box on. In her special every bullet goes at it while it lives (aim_fix -> g_zT_char, bray_wrap) */
+static int alive_(u8 *q);
+int flint_gamecam(void) { u8 *c = (u8 *)g_player_char; u8 *ty = c && readable(c + 0xC, 4) ? *(u8 **)(c + 0xC) : 0; return ty && readable(ty + 0x324, 4) && *(u32 *)(ty + 0x324) == 2 && fattr_cached("flintgamecam.txt") != 0xFFFFFFFF; }   /* Dec 6 test (opt-in, flintgamecam.txt): Flint offline gets the game's camera and aiming, like online */
+u8 *lock_target(void); u8 *box_target(void) { if (!lock_mode()) return 0; u8 *r = (u8 *)g_rt; u8 *q = r && readable(r + 0x5D0, 4) ? *(u8 **)(r + 0x5D0) : 0;
+    if ((!q || q == (u8 *)g_player_char || !char_is(q) || !alive_(q)) && fattr_cached("nospecialgamecam.txt") != 0xFFFFFFFF) q = lock_target();   /* (Dec 6, user: the game's own lock range, as online: our 45 m lock only with our camera in the special) */   /* Dec 6: with flintturn.txt the reticle object had no box target (0 [boxshot], shots over heads); the game's lock is the box */
+    if (!q || q == (u8 *)g_player_char || !char_is(q) || !alive_(q)) q = 0;
+    { static u8 *keep; static u32 kt; u32 nw = GetTickCount(); if (q) { keep = q; kt = nw; } else if (keep && nw - kt < 1500 && char_is(keep) && alive_(keep) && keep != (u8 *)g_player_char) q = keep; }   /* Dec 6: the game drops its lock for a moment (mouse moving, flintturn.txt): keep the last boxed enemy 1.5 s */
+    return q; }
+int g_box_part; static u8 *g_box_last;   /* which part of the boxed enemy: 0 chest, 1 head, 2 hips. After a bullet hit something in the way the next one tries the next part (user) */
+int g_box_fb;   /* Dec 6: set by shot_fix: with no lock on our shoulder camera (the game seldom locks there), the visible enemy nearest the crosshair */
+int box_point(float *T) { u8 *t = box_target(); if (!t && g_box_fb && lock_mode() && fattr_cached("noboxnearest.txt") == 0xFFFFFFFF && fattr_cached("nospecialgamecam.txt") != 0xFFFFFFFF) t = shot_target();   /* (only with our camera in the special: the game's lock decides, as online) */ if (!t) return 0; if (t != g_box_last) { g_box_last = t; g_box_part = 0; } float *x = char_xf(t); T[0] = x[9]; T[1] = x[10] + 0.3f; T[2] = x[11];   /* its position now, chest high, led by 50 ms of its speed */
+    if (g_box_part == 2) T[1] = x[10] + 0.05f;
+    else if (g_box_part == 1) { T[1] = x[10] + 0.7f; u8 *hp = readable(t + 0x3E8, 4) ? *(u8 **)(t + 0x3E8) : 0; if ((u32)hp > 0x80000000u && readable(hp + 0x38, 12)) { float *H = (float *)(hp + 0x38), dy = H[1] - x[10], dx = H[0] - x[9], dz = H[2] - x[11];
+        if (dy > 0.3f && dy < 2.5f && dx * dx + dz * dz < 1.0f) T[1] = H[1] - 0.05f; } }   /* the head part where it is, else 0.7 m up (a fixed height went over shorter enemies) */
+    if (readable(t + 0x710, 12)) { float *vv = (float *)(t + 0x710); if (vv[0] == vv[0] && vv[0] * vv[0] + vv[2] * vv[2] < 225.0f) { T[0] += vv[0] * 0.05f; T[2] += vv[2] * 0.05f; } } return 1; }
 static int lock_char(void) {   /* held through gaps under 0.5 s: the lock flickered (energy steps, the target dropping out for a frame) and each flip
                                   handed the aim between the game's steering and the mouse - the jitter while walking. A special's end still ends it */
     static u32 last; u32 now = GetTickCount(); if (!lock_mode()) { last = 0; return 0; }   /* from the White press: the energy only starts dropping later (the start of a lock fought the mouse) */   /* 2.2 s: past the energy-step gaps, short of the 3 s camera window */
@@ -951,7 +1386,7 @@ u8 *lock_target(void) { u8 *t = lock_target_(); extern u8 *g_cover_block_tg; ext
     if (t && t == g_cover_block_tg && (s32)(g_cover_block_until - GetTickCount()) > 0 && fattr_cached("coverunlock.txt") != 0xFFFFFFFF) { if (g_forced == t) g_forced = 0; return 0; }
     return t; }
 u32 aim_reticle_keep(u32 t) { g_rt = t; if (t > 0x10000 && readable((void *)(t + 0xC), 4)) { u32 k = *(u32 *)(t + 0xC); if (k > 0x10000 && readable((void *)(k + 4), 4) && *(u32 *)(k + 4) == 16) g_t16 = GetTickCount() | 1; }
-    return (x_held() && g_x_src != 1) || lock_mode() ? t : 0; }
+    return (x_held() && g_x_src != 1) || (lock_mode() && !mouse_turning()) ? t : 0; }
 __attribute__((naked)) static void lock_stub1(void) { __asm__ volatile(
     "cmpl $0, _g_online\n\t je 3f\n\t testl %edi, %edi\n\t jz 2f\n\t pushal\n\t pushl %ebx\n\t call _net_blank\n\t addl $4, %esp\n\t testl %eax, %eax\n\t popal\n\t jz 2f\n\t"
     "pushl %edi\n\t xorl %edi, %edi\n\t call 2f\n\t popl %edi\n\t ret\n"
@@ -993,6 +1428,28 @@ static int GetFileAttributesA_cached_camoffset(void) { static int v = 2; if (v =
 static int readable(const void *p, u32 n); static void fo(float v);
 static float g_cam_state[3] = {3.6f, 1.0f, 0.5f};   /* distance, height, shoulder (eased) */
 float g_cr[3], g_cu[3], g_cb[3]; u32 g_ourcam = 1; float g_view_pitch, g_sprint_t, g_pose_t;   /* our camera axes (right, up, back), set in cam_build */
+/* Dec 6 (user): in Flint's special the game's own camera (on ours the game seldom locks and shots missed; on its camera every shot hit),
+   slid over 0.35 s from our shoulder camera into it and back out. nospecialgamecam.txt = our camera in the special */
+static u32 g_sc_end;   /* when the camera went back to ours */
+static int spec_gamecam(void) { extern u32 g_t16; static u32 st, on; u32 now = GetTickCount();   /* ends as soon as the game's targeting object (the lock box) goes, not 2.2 s later with lock_mode */
+    int m = lock_mode() && fattr_cached("nospecialgamecam.txt") == 0xFFFFFFFF; static u32 lastm; if (m) lastm = now;
+    if (!m) { special_on(); if (on == 1 && (s32)(g_special_drain_ms - st) >= 0 && ((s32)(now - lastm) < 300 || (s32)(now - g_special_drain_ms) < 300)) { static u32 nf; if (nf < 40) { nf++; out("  [specialcam] lock_mode flickered off: kept\r\n"); } return 1; } on = 0; return 0; }   /* Dec 6: lock_mode dropped for a frame mid-special: the camera slid out and back in (the jerk) */ if (!on) { on = 1; st = now; }
+    { static u32 pw; int w = ((g_last_pad[2] >> 8) & 255) > 30; special_on(); if (on == 2 && ((w && !pw) || (g_special_drain_ms && (s32)(g_special_drain_ms - g_sc_end) > 0))) { on = 1; st = now; } pw = w; }   /* a new special (White, or draining again) within 2.2 s of the last: lock_mode never went off, so the switch re-arms here */
+    if (on == 2) return 0;   /* once back on ours it stays there until the special ends (it flipped back and forth: the camera jerked) */
+    { static u32 lt16, gmax, nlg; if (g_t16 != lt16) { if (lt16 && g_t16 - lt16 > gmax) gmax = g_t16 - lt16; lt16 = g_t16; } if (now - st > 1500 && nlg < 30 && gmax > 100) { nlg++; out("  [specialcam] largest lock box gap ms "); dec(gmax); out("\r\n"); gmax = 0; } }
+    special_on(); { static u32 ld, gm, nl2; u32 d = g_special_drain_ms; if (d != ld) { if (ld && (s32)(ld - st) >= 0 && d - ld > gm) gm = d - ld; ld = d; }
+      if (!d || (s32)(d - st) < 0) return 0;   /* Dec 6: not before her energy starts draining (White with too little energy changed the camera for a second) */
+      if ((s32)(now - d) < 200) return 1;   /* Dec 6: 0.2 s after the drain stops (steps every 16-32 ms, never a pause over 150 ms in a special); the lock box lingered ~3 s after it, so it no longer counts */   /* (signed: d = now | 1 can be 1 ms ahead of now; unsigned that read as 49 days ago and ended the switch at once: the cameras fought) */   /* until her energy stops draining for 1 s AND the lock box is gone 0.5 s (the drain pauses mid-special: 0.4 s alone made the cameras fight) (it creeps up between drain steps, so a rise is no sign), not 2.2 s later */
+      if (nl2 < 30) { nl2++; out("  [specialcam] drain stopped, largest drain step gap ms "); dec(gm); out("\r\n"); } gm = 0; } static u32 nl; if (nl < 20 && on == 1) { nl++; out("  [specialcam] energy refilling: back to our camera\r\n"); } on = 2; g_sc_end = now; return 0; }
+static float g_sl_from[12]; static u32 g_sl_t;   /* the view slid from (axes r, u, b, eye) and when the slide began */
+static void cam_slide(float *r, float *u, float *b, float *eye) {   /* blend this frame's view from g_sl_from over 0.35 s */
+    u32 dt = GetTickCount() - g_sl_t; if (!g_sl_t || dt >= 350) return; float s = dt / 350.0f; s = s * s * (3 - 2 * s); float q = 1 - s;
+    for (int k = 0; k < 3; k++) { r[k] = g_sl_from[k] * q + r[k] * s; u[k] = g_sl_from[3 + k] * q + u[k] * s; b[k] = g_sl_from[6 + k] * q + b[k] * s; eye[k] = g_sl_from[9 + k] * q + eye[k] * s; }
+    float l = sqrt_(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]); if (l < 1e-4f) return; for (int k = 0; k < 3; k++) b[k] /= l;
+    float d = u[0] * b[0] + u[1] * b[1] + u[2] * b[2]; for (int k = 0; k < 3; k++) u[k] -= d * b[k]; l = sqrt_(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); if (l < 1e-4f) return; for (int k = 0; k < 3; k++) u[k] /= l;
+    float d1 = r[0] * b[0] + r[1] * b[1] + r[2] * b[2], d2 = r[0] * u[0] + r[1] * u[1] + r[2] * u[2]; for (int k = 0; k < 3; k++) r[k] -= d1 * b[k] + d2 * u[k]; l = sqrt_(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); if (l < 1e-4f) return; for (int k = 0; k < 3; k++) r[k] /= l; }
+static void cam_slide_save(const float *r, const float *u, const float *b, const float *eye) { for (int k = 0; k < 3; k++) { g_sl_from[k] = r[k]; g_sl_from[3 + k] = u[k]; g_sl_from[6 + k] = b[k]; g_sl_from[9 + k] = eye[k]; } }
+static int g_sl_game;   /* the last frame was the game's camera (her special) */
 void cam_build(u8 *cam) {
     u8 *c = (u8 *)g_player_char; if (!c || *(u8 **)(cam + 0x148) != c) return;
     static u32 camtest = 2; if (camtest == 2) camtest = fattr_cached("camtest.txt") != 0xFFFFFFFF;
@@ -1053,7 +1510,7 @@ void cam_build(u8 *cam) {
                 extern float atan2_ext(float, float); extern float g_lockcam_yaw, g_lockcam_pitch; extern int g_lockcam_on; static float lsy, lsp; static int lon; static s64 llt, lqf;
                 s64 lnw; if (!lqf) QueryPerformanceFrequency(&lqf); QueryPerformanceCounter(&lnw); float ldt = llt ? (float)(lnw - llt) / (float)lqf : 0.0f; llt = lnw; if (ldt > 0.1f) ldt = 0.1f;
                 u8 *lock_target(void); u8 *tq = g_online ? 0 : lock_target();   /* online the game turns the character */
-                if (tq && char_is(tq) && !scoped() && fattr_cached("nolockcam.txt") == 0xFFFFFFFF) { float *x = char_xf(tq);
+                if (tq && char_is(tq) && !scoped() && fattr_cached("nolockcam.txt") == 0xFFFFFFFF && fattr_cached("nospecialgamecam.txt") != 0xFFFFFFFF) { float *x = char_xf(tq);   /* Dec 6: off while her special uses the game camera: after it slid back (lock_mode still on 2.2 s) it swung from a stale direction */
                     /* both positions smoothed (~0.12 s): the walk animations' bob made the camera shake when either moved */
                     static float tf[3], pf[3]; static u8 *tfq; float kf = ldt * 8.0f; if (kf > 1.0f) kf = 1.0f; if (tfq != tq || !lon) { tfq = tq; for (int q = 0; q < 3; q++) { tf[q] = x[9 + q]; pf[q] = pos[q]; } }
                     for (int q = 0; q < 3; q++) { tf[q] += (x[9 + q] - tf[q]) * kf; pf[q] += (pos[q] - pf[q]) * kf; }
@@ -1112,11 +1569,11 @@ void cam_build(u8 *cam) {
        character like the game's own, so the game's target box (placed from its camera) lines up; nospecialcenter.txt = stay on the shoulder */
     float ease = dt * 8.0f; if (ease > 1.0f) ease = 1.0f;   /* position only */
     { extern float g_aim_t; float at = dt * 10.0f; if (at > 1.0f) at = 1.0f; g_aim_t += ((g_aiming ? 1.0f : 0.0f) - g_aim_t) * at;
-      u32 *pd = gpu_pad(); if (pd) { pd[54] = (u32)((0.8f + 0.45f * (1.0f - g_aim_t)) * 1000.0f); pd[55] = GetTickCount() | 1; } }   /* pad[55]: gameplay heartbeat (the viewer moves the HUD into the corners only in gameplay, not in menus) */   /* hip 1.25, aiming 0.8 */   /* reticle scale for the viewer (Milestone 90) */
+      u32 *pd = gpu_pad(); if (pd) { pd[54] = (u32)((0.8f + 0.45f * (1.0f - g_aim_t)) * 1000.0f); pd[55] = GetTickCount() | 1; }   /* (Dec 6: pad[58], our ring in her special, removed at the user's request) */ }   /* pad[55]: gameplay heartbeat (the viewer moves the HUD into the corners only in gameplay, not in menus) */   /* hip 1.25, aiming 0.8 */   /* reticle scale for the viewer (Milestone 90) */
     for (int k = 0; k < 3; k++) g_cam_state[k] += (goal[k] - g_cam_state[k]) * ease;
     static float py_s; static u8 *py_c; { float k6 = dt * 12.0f; if (k6 > 1.0f) k6 = 1.0f; float d6 = pos[1] - py_s;   /* the pivot height smoothed (~0.1 s): in specials
         the character's base position bobbed and the camera bounced with it (18 reversals, up to 6 cm a frame). Big moves (jumps, falls) are followed at once */
-        if (py_c != c || d6 > 0.6f || d6 < -0.6f || fattr_cached("nocamheightsmooth.txt") != 0xFFFFFFFF) py_s = pos[1]; else py_s += d6 * k6; py_c = c; }
+        if (py_c != c || d6 > 0.6f || d6 < -0.6f || fattr_cached("nocamheightsmooth.txt") != 0xFFFFFFFF) py_s = pos[1]; else { py_s += d6 * k6; if (pos[1] - py_s > 0.08f) py_s = pos[1] - 0.08f; else if (pos[1] - py_s < -0.08f) py_s = pos[1] + 0.08f; } py_c = c; }   /* Dec 14 (user: "weird lag when jumping off high ramps"): a fall trailed up to 0.6 m and then snapped, again and again; now at most 8 cm behind */
     float pv3[3] = {pos[0], py_s, pos[2]};
     float eye[3]; for (int k = 0; k < 3; k++) eye[k] = pv3[k] + (k == 1 ? g_cam_state[1] : 0.0f) + r[k] * g_cam_state[2] + b[k] * g_cam_state[0];
     float eye_want[3] = {eye[0], eye[1], eye[2]}, st_pivot[3] = {pos[0], py_s + g_cam_state[1], pos[2]};
@@ -1148,6 +1605,7 @@ void cam_build(u8 *cam) {
                             static u32 nl; if (nl++ < 30) { out("  [cover] target "); hex((u32)tg); out(" covered "); dec(cov); out("/9: let go\r\n"); } } } else bad_t = 0; } }
                 else pd[96] = 0; } else pd[96] = 0; }
         else if (pd) pd[96] = 0; }
+    { void tags_send(const float *, const float *, const float *, const float *, const float *); if (g_proj_t) tags_send(eye, r, u, b, g_projB[g_proj_i & 1]); }   /* Dec 14: name tags over the other players */
     {   /* probe (the target box): during a lock-on special, every 300 ms: each field of the targeting object (g_rt, type 16) holding a
            character, with that character's screen position (x, y of 640x480), and the target shots go to - which field is the box? */
         static u32 tb, nb; u32 nw = GetTickCount(); u8 *rt0 = (u8 *)g_rt;
@@ -1205,6 +1663,7 @@ void cam_build(u8 *cam) {
     /* the game's follow camera is a look-at camera whose eye position ([character +0x6B8] + 0x238) springs after the
        character and trailed far behind on fast turns; everything it drives (streaming, the eye constants) lagged with it.
        It now starts every update from our eye (Milestone 87). */
+    if (g_sl_game) { g_sl_game = 0; g_sl_t = GetTickCount() | 1; } cam_slide(r, u, b, eye); { float rr[3] = {r[0], r[1], r[2]}, uu[3] = {u[0], u[1], u[2]}, bb[3] = {b[0], b[1], b[2]}, ee[3] = {eye[0], eye[1], eye[2]}; if (!g_sl_t || GetTickCount() - g_sl_t >= 350) cam_slide_save(rr, uu, bb, ee); }   /* Dec 6: slid back from the game camera after her special; else remembered for the next slide in */
     { static u32 ab = 2; if (ab == 2) ab = fattr_cached("camrotgame.txt") != 0xFFFFFFFF || fattr_cached("camposgame.txt") != 0xFFFFFFFF;
       u8 *cam_block(u8 *); u8 *blk = cam_block(cam);   /* Milestone 91: through the camera object, for any character */
       int blk_has_rot(u8 *); int isrot = 0; if (!blk_has_rot(blk)) { static u32 n; if (n++ < 5) { out("  [cam] block "); hex((u32)blk); out(" of "); hex((u32)c); out(" holds no rotation: not written\r\n"); } }
@@ -1246,16 +1705,44 @@ __attribute__((naked)) static void node_get_stub(void) { __asm__ volatile(
     "pushal\n\t pushl 32(%esp)\n\t call _node_get_log\n\t addl $4, %esp\n\t popal\n\t jmp *_g_node_get_orig"); }
 int cam_skip(u8 *cam);
 u8 *g_cam_obj;   /* the player's camera object (for the field-of-view probe) */
+/* Dec 6 (user): "press <zoom key> to zoom" when the player becomes Flint holding a scoped gun, or switches to one (her pistol -> sniper).
+   The held weapon: inventory [character +0x2E8] +0x164, an item of type 0x14; its data [+0x228] +0x16C = zoom levels (0x124840, the game's zoom-in test).
+   RING pad[112] = when the hint started (| 1), pad[113] = the key (KB_R3, the right stick click = VB_AIM_SNIPE). nozoomhint.txt = off */
+static u8 *cur_gun(u8 *c) { if (!c || !readable(c + 0x2E8, 4)) return 0; u8 *inv = *(u8 **)(c + 0x2E8); if ((u32)inv < 0x10000 || !readable(inv + 0x164, 4)) return 0;
+    u8 *w = *(u8 **)(inv + 0x164); if ((u32)w < 0x10000 || !readable(w + 0xC, 4)) return 0; u8 *ty = *(u8 **)(w + 0xC); if ((u32)ty < 0x10000 || !readable(ty + 4, 4) || *(u32 *)(ty + 4) != 0x14) return 0; return w; }
+static int gun_zooms(u8 *w) { if (!w || !readable(w + 0x228, 4)) return 0; u8 *wd = *(u8 **)(w + 0x228); return (u32)wd > 0x10000 && readable(wd + 0x16C, 4) && *(s32 *)(wd + 0x16C) > 0; }
+__attribute__((unused)) static void zoom_hint(void) {   /* not called any more (Dec 15): aiming zooms by itself */
+    static u8 *lc, *lw; u8 *c = (u8 *)g_player_char; u8 *ty = c && readable(c + 0xC, 4) ? *(u8 **)(c + 0xC) : 0;
+    int flint = ty && readable(ty + 0x324, 4) && *(u32 *)(ty + 0x324) == 2; u8 *w = flint ? cur_gun(c) : 0;
+    if (flint && w && (c != lc || w != lw) && gun_zooms(w) && fattr_cached("nozoomhint.txt") == 0xFFFFFFFF) { u32 *pd = gpu_pad(); kb_load();
+        if (pd && g_kb[KB_R3]) { pd[113] = g_kb[KB_R3]; pd[112] = GetTickCount() | 1; static u32 nl; if (nl++ < 20) { out("  [zoomhint] Flint with a scoped gun "); hex((u32)w); out(": press key "); dec(g_kb[KB_R3]); out(" to zoom\r\n"); } } }
+    if (c != lc || w != lw) { static u32 nl; if (flint && nl++ < 40) { out("  [zoomhint] Flint holds "); hex((u32)w); out(gun_zooms(w) ? " (scope)\r\n" : " (no scope)\r\n"); } }
+    lc = c; lw = w; }
 void cam_after(u8 *cam) {
-    if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { g_cam_obj = cam;
+    if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { g_cam_obj = cam; 
         /* frame cap (Nov 23): the player camera's update runs once per game frame in every state (mouse_apply, the old place, sometimes
            not at all - the game then ran 86-150 frames/s and shots missed). frame_limit: at most one frame per 16.67 ms, never halving.
            nofpscap.txt / nocapbackup.txt = off. [cap] log line every 5 s: calls/s of each hook. */
         u32 now = GetTickCount(); g_cap_cam_n++;
         if (fattr_cached("nofpscap.txt") == 0xFFFFFFFF && fattr_cached("nocapbackup.txt") == 0xFFFFFFFF) {
-            if (!g_online || g_nettest_()) frame_limit(); g_cap_bk_n++; }   /* (online: the steps set the pace, a wait here only delays them) */
+            if (!g_online || g_nettest_()) frame_limit(); lag_limit(); g_cap_bk_n++; }   /* (online: the steps set the pace, a wait here only delays them) */
         { static u32 tl; if (!tl) tl = now; if (now - tl >= 5000) { u32 s = (now - tl) / 1000; out("  [cap] mouse_apply/s "); dec(g_cap_ma_n / s); out(" player camera/s "); dec(g_cap_cam_n / s); out(" backup waits/s "); dec(g_cap_bk_n / s); out("\r\n"); g_cap_ma_n = g_cap_cam_n = g_cap_bk_n = 0; tl = now; } } }
-    if (g_online) {   /* online: the game's own camera (it picks each player's target, +0x5E4, so it is part of what every PC must agree on), its own aiming */
+    if (!g_online && !flint_gamecam() && spec_gamecam() && g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) {   /* Dec 6: her special, the game's camera, slid in */
+        if (!g_sl_game) { g_sl_game = 1; g_sl_t = GetTickCount() | 1; }
+        float *nd = ((float *(__thiscall *)(void *))(*(u32 **)(cam + 0x48))[0x14 / 4])(cam + 0x48);
+        if ((u32)nd > 0x10000 && readable(nd, 48)) { float r[3], u[3], b[3], e[3]; for (int k = 0; k < 3; k++) { r[k] = nd[k]; u[k] = nd[3 + k]; b[k] = nd[6 + k]; e[k] = -(nd[k] * nd[9] + nd[3 + k] * nd[10] + nd[6 + k] * nd[11]); }
+            int sliding = GetTickCount() - g_sl_t < 350; float gr[3] = {r[0], r[1], r[2]}, gu[3] = {u[0], u[1], u[2]}, gb[3] = {b[0], b[1], b[2]}, ge[3] = {e[0], e[1], e[2]};
+            if (sliding) { float sv[12]; for (int k = 0; k < 12; k++) sv[k] = g_sl_from[k]; cam_slide(r, u, b, e); for (int k = 0; k < 3; k++) { nd[k] = r[k]; nd[3 + k] = u[k]; nd[6 + k] = b[k]; }
+                nd[9] = -(r[0] * e[0] + r[1] * e[1] + r[2] * e[2]); nd[10] = -(u[0] * e[0] + u[1] * e[1] + u[2] * e[2]); nd[11] = -(b[0] * e[0] + b[1] * e[1] + b[2] * e[2]); (void)sv; }
+            else cam_slide_save(gr, gu, gb, ge); }   /* the game's view, for the slide back out */
+        {   /* probe (jerk): the drawn eye relative to her, frame to frame; a jump over 0.12 m or 3 degrees is logged */
+            static float le[3], lb[3]; static u32 lt, nl; u8 *c = (u8 *)g_player_char; float *x = char_xf(c); u32 nw = GetTickCount();
+            if ((u32)nd > 0x10000 && readable(nd, 48)) { float e[3], bb[3]; for (int k = 0; k < 3; k++) { e[k] = -(nd[k] * nd[9] + nd[3 + k] * nd[10] + nd[6 + k] * nd[11]) - x[9 + k]; bb[k] = nd[6 + k]; }
+                if (nw - lt < 100) { float d = 0, cb = 0; for (int k = 0; k < 3; k++) { d += (e[k] - le[k]) * (e[k] - le[k]); cb += bb[k] * lb[k]; }
+                    if ((d > 0.0144f || cb < 0.9986f) && nl < 300) { nl++; out("  [jerk] game cam: eye moved mm "); dec((u32)(sqrt_(d) * 1000)); out(" turned mrad "); dec((u32)(sqrt_(2 * (1 - (cb > 1 ? 1 : cb))) * 1000)); out(" ms "); dec(nw - lt); out(" sliding "); dec(nw - g_sl_t < 350); out(" back mm "); fo(-(e[0] * bb[0] + e[1] * bb[1] + e[2] * bb[2])); out("\r\n"); } }
+                for (int k = 0; k < 3; k++) { le[k] = e[k]; lb[k] = bb[k]; } lt = nw; } }
+        { u32 *pd = gpu_pad(); if (pd) pd[55] = GetTickCount() | 1; } { extern u32 g_pic_t; if (GetTickCount() - g_pic_t > 200) g_eye_swap = 0; } g_ourcam = 0; return; }
+    if (g_online || flint_gamecam()) {   /* online (and Flint offline for a test, Dec 6): the game's own camera (it picks each player's target, +0x5E4, so it is part of what every PC must agree on), its own aiming */
         if (g_player_char && *(u8 **)(cam + 0x148) == (u8 *)g_player_char) { u32 *pd = gpu_pad(); if (pd) pd[55] = GetTickCount() | 1; }
         { int rep_view(void); if (rep_view()) { float *node = ((float *(__thiscall *)(void *))(*(u32 **)(cam + 0x48))[0x14 / 4])(cam + 0x48); for (int k = 0; k < 3; k++) { node[k] = -node[k]; node[6 + k] = -node[6 + k]; } } }   /* replay test: backwards */
         { extern u32 g_pic_t; if (GetTickCount() - g_pic_t > 200) g_eye_swap = 0; } g_ourcam = 0; return; }
@@ -1472,6 +1959,7 @@ __attribute__((naked)) static void mul_stub(void) { __asm__ volatile(
 u32 g_sprinting;
 u32 net_flags(u8 *c);
 void sprint_scale(u8 *c, float *desired) {
+    { float sf_speed(u8 *); float k = sf_speed(c); if (k != 1.0f) { desired[0] *= k; desired[2] *= k; } }   /* Dec 14: side steps and diagonals at the speed of the dash */
     if (g_online) { u32 f = net_flags(c); if (f & 2) { desired[0] *= 1.45f; desired[2] *= 1.45f; } else if ((f & 5) == 5) { desired[0] *= 0.6f; desired[2] *= 0.6f; } return; }
     if (c != (u8 *)g_player_char) return;
     if (g_sprinting) { desired[0] *= 1.45f; desired[2] *= 1.45f; }
@@ -1601,8 +2089,10 @@ int screen_world(float sy, float *T) {   /* the world point under (320, sy) of 6
     float sc[4] = {0.0f, (240.0f - sy) / 240.0f, d01, 1.0f}, X[4];
     for (int r = 0; r < 4; r++) { X[r] = 0; for (int k = 0; k < 4; k++) X[r] += IV[r * 4 + k] * sc[k]; }
     if (X[3] == 0) return 0; for (int k = 0; k < 3; k++) T[k] = X[k] / X[3]; return 1; }
+float g_xh[3]; u32 g_xh_t;   /* her special: the crosshair point of the burst, in our camera's axes (right, up, back) from the eye */
+static int flint_gameaim(void) { return lock_mode() && fattr_cached("flintouraim.txt") == 0xFFFFFFFF; }   /* Dec 6: in Flint's special the game aims her shots, on our shoulder camera too (with the game's camera she hit every shot); flintouraim.txt = ours */
 void aim_fix(u8 *w, float *pos, float *dir) {
-    extern u32 g_ourcam; if (g_online || !g_ourcam) return;   /* the game's camera: the game's own aiming */
+    extern u32 g_ourcam; if (g_online || !g_ourcam || flint_gameaim()) return;   /* the game's camera: the game's own aiming */
     u8 *own = w ? *(u8 **)(w + 8) : 0;
     { static u32 nd; if (nd < 2) { nd++; out("  [aimdiag] weapon "); hex((u32)w); out(" owner "); hex((u32)own); out(" player "); hex((u32)g_player_char); out(" mouse "); dec(g_mouse_on); u32 *pp = gpu_pad(); out(" depth reads "); dec(pp ? pp[51] : 0);
             if (w) for (u32 o = 0; o < 0x400; o += 4) if (*(u32 *)(w + o) == (u32)g_player_char) { out(" w+"); hex(o); }
@@ -1636,12 +2126,18 @@ void aim_fix(u8 *w, float *pos, float *dir) {
           if (lock_target() || locked_now()) real_t = nw0 | 1;
           if (!real_t || nw0 - real_t > 1000) sp = 0; }
       /* (zoomed in: re-aimed at the screen centre, the scope's crosshair - see g_scoped) */
+      if (sp && fattr_cached("oldspecialshots.txt") == 0xFFFFFFFF) {   /* her special: the reticle is hidden (the lock box instead); the viewer now draws ours (pad[58]). A shot with the loader's lock on a target (mouse still 0.4 s) goes at it below; every other one to the crosshair with the usual hip / aim spread. Log: the game's direction against the screen centre */
+          static u32 nl; extern float g_cb[3], atan2_ext(float, float); if (nl++ < 4000) { float F[3] = {-g_cb[0], -g_cb[1], -g_cb[2]}, c = dir[0] * F[0] + dir[1] * F[1] + dir[2] * F[2]; if (c > 1) c = 1; if (c < -1) c = -1;
+              float hy = atan2_ext(dir[0], dir[2]) - atan2_ext(F[0], F[2]); while (hy > 3.14159f) hy -= 6.28318f; while (hy < -3.14159f) hy += 6.28318f;
+              out("  [specialaim] shot vs crosshair: mrad "); dec((u32)(atan2_ext(sqrt_(1 - c * c), c) * 1000)); out(" sideways mrad "); { s32 v = (s32)(hy * 1000); if (v < 0) { out("-"); v = -v; } dec((u32)v); }
+              out(" locked "); dec((u32)locked_now()); out(" mouse moving "); dec((u32)mouse_turning()); out(" target "); hex((u32)lock_target()); out("\r\n"); }
+          if (!box_target()) sp = 0; }
       if (sp) {   /* during a special (Flint's auto-lock): aim from the muzzle at the locked character's chest (the game's own aim missed
                      at long range); no locked character: the game aims. nolockaim.txt = always the game's aim */
           int aimed = 0;   /* no target found -> the game's aim (Flint's special hits through it; crosshair aim made her miss). specialcrosshair.txt = crosshair aim */
           u8 *t = 0; u32 ty = 0;   /* the target the game has locked (targeting object +0x5D0) first: the last character the lock-on check saw changed
                                       between nearby enemies every frame (shots jumped between them) */
-          { u8 *q = shot_target(); if (q) { t = q; ty = 3; } }
+          { u8 *q = box_target(); if (!q) q = shot_target(); if (q) { t = q; ty = 3; } }
           if (ty != 3 && readable(w + 0x360, 4)) { u8 *q = *(u8 **)(w + 0x360); for (u32 i = 0; i < g_en_n; i++) if (g_en[i] == q && alive_(q)) { t = q; ty = 3; } }   /* the game's own target for this gun (weapon +0x360) */
           int newen = fattr_cached("oldenemies.txt") == 0xFFFFFFFF;   /* Dec 2: no visible enemy = the game's own aim, not the last target or a stray character */
           if (ty != 3 && !newen) { t = (u8 *)g_lock_t; if (locked_now() && t && readable(t, 0x10)) { u8 *k = *(u8 **)(t + 0xC); if (k && readable(k, 8)) ty = *(u32 *)(k + 4); } }
@@ -1734,6 +2230,7 @@ void aim_fix(u8 *w, float *pos, float *dir) {
     float v[3] = {T[0] - pos[0], T[1] - pos[1], T[2] - pos[2]}, l = sqrt_(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); if (l < 0.01f) return;
     float od[3] = {dir[0], dir[1], dir[2]};
     for (int k = 0; k < 3; k++) dir[k] = v[k] / l;
+    if (lock_mode()) { extern float g_cu[3]; float e[3] = {T[0] - g_eye_ours[0], T[1] - g_eye_ours[1], T[2] - g_eye_ours[2]}; g_xh[0] = e[0] * g_cr[0] + e[1] * g_cr[1] + e[2] * g_cr[2]; g_xh[1] = e[0] * g_cu[0] + e[1] * g_cu[1] + e[2] * g_cu[2]; g_xh[2] = e[0] * g_cb[0] + e[1] * g_cb[1] + e[2] * g_cb[2]; g_xh_t = GetTickCount() | 1; }   /* her special: the burst's later bullets go there too (bray_wrap) */
     /* the bullet trail (0x2212E0, after the ray) is drawn from the weapon's own stored direction (+0x25C + barrel x 12), not
        from the copy the ray gets: write the new direction there too, so the trail follows the shot. notracerfix.txt = off */
     if (fattr_cached("notracerfix.txt") == 0xFFFFFFFF) for (int ix = 0; ix < 4; ix++) { float *sd = (float *)(w + 0x25C + ix * 12);
@@ -2162,7 +2659,7 @@ static void pose_aim(u8 *bones, const float *right, float amount) {
     { extern u8 *g_gun_part; extern float g_gun_orig[12]; g_gun_part = gp; for (int r = 0; r < 3; r++) { g_gun_orig[r * 4] = GR[r * 3]; g_gun_orig[r * 4 + 1] = GR[r * 3 + 1]; g_gun_orig[r * 4 + 2] = GR[r * 3 + 2]; g_gun_orig[r * 4 + 3] = GT[r]; } } }
 /* the player's weapons, seen in Weapon_Update (0x22EE30); the one whose part is nearest the gun hand is in his hand */
 u8 *g_pweapons[4]; u8 *g_pbones;   /* the player's bone records (seen at the palette builder) */
-/* Milestone 95: the Razorback replaces the MK-ASLT (type name hash 0x0C3DB625). Probe: the type's fields */
+/* Dec 8 (user): the Razorback is OFF; razorback.txt turns it back on (model, stats, sounds, left hand). Milestone 95: the Razorback replaces the MK-ASLT (type name hash 0x0C3DB625). Probe: the type's fields */
 void razor_probe(u8 *w) {
     static u32 done[8], nd; u8 *t = readable(w + 0x228, 4) ? *(u8 **)(w + 0x228) : 0; if (!t || !readable(t, 0x400)) return;
     for (u32 k = 0; k < nd; k++) if (done[k] == (u32)t) return; if (nd < 8) done[nd++] = (u32)t;
@@ -2171,7 +2668,7 @@ void razor_probe(u8 *w) {
     out(" | float 48 at:"); for (u32 o = 0; o < 0x400; o += 4) if (*(float *)(t + o) == 48.0f) { out(" +"); hex(o); }
     out(" | CC "); fo(*(float *)(t + 0xCC)); out("D0 "); fo(*(float *)(t + 0xD0)); out("D8 "); fo(*(float *)(t + 0xD8)); out("DC "); dec(*(u32 *)(t + 0xDC)); out("\r\n"); }
 void razor_patch(u8 *w) {   /* the MK-ASLT's type (the only 48-round magazine): 30 rounds, 625 rpm (10.42 shots/s; the second rate scaled alike) */
-    static u32 off = 2; if (off == 2) off = fattr_cached("norazorback.txt") != 0xFFFFFFFF; if (off) return;
+    static u32 off = 2; if (off == 2) off = fattr_cached("razorback.txt") == 0xFFFFFFFF; if (off) return;
     u8 *t = readable(w + 0x228, 4) ? *(u8 **)(w + 0x228) : 0; if (!t || !readable(t, 0x100)) return;
     if (*(u32 *)(t + 0xE4) == 48 && *(float *)(t + 0xCC) > 7.9f && *(float *)(t + 0xCC) < 8.1f) { *(u32 *)(t + 0xE4) = 30; *(float *)(t + 0xCC) = 625.0f / 60.0f; *(float *)(t + 0xD0) = 6.0f * 625.0f / 480.0f;
         out("  [razor] MK-ASLT type "); hex((u32)t); out(" patched: 30 rounds, 625 rpm\r\n"); }
@@ -2265,7 +2762,7 @@ void pose_apply(u8 *bones) {
         extern float g_pose_t;   /* not during the sprint pose (it pivots on the part objects; running, the body already follows the aim) */
         if (!off && g_mouse_on && nw - g_ctl_tick < 300 && g_pose_t < 0.001f) {
             float *W = ((float *(__thiscall *)(void *))(*(u32 **)c)[0x40 / 4])(c); (void)m0;   /* the body's heading: the character transform (bone 0 may still hold our last output) */
-            float d = atan2_(A[6], A[0]) - atan2_(W[6], W[0]); while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f; g_body_gap = d;
+            float sf_yaw(u8 *); float d = atan2_(A[6], A[0]) - atan2_(W[6], W[0]) + sf_yaw(c);   /* (a side step: the body stands 90 degrees away) */ while (d > 3.14159f) d -= 6.28318f; while (d < -3.14159f) d += 6.28318f; g_body_gap = d;
             float *Pv = (float *)(bones + 8 + 72); float S[3] = {Pv[3], Pv[7], Pv[11]};   /* hips: bone 1's translation */
             /* the whole skeleton (the upper body follows the body heading too, not the aim), and the player's weapons' parts. Each one
                remembers the angle it holds: rewritten by the game -> turned by d; still our output -> turned by d - what it holds. */
@@ -2346,7 +2843,7 @@ void pose_apply(u8 *bones) {
                 float WLv[3], WRv[3], SLv[3], ELv[3], *WL = 0, *WR = 0, *SL = 0, *EL = 0, *t;
                 if ((t = part_pos(bones, 56))) { for (int k = 0; k < 3; k++) WLv[k] = t[k]; WL = WLv; } if ((t = part_pos(bones, 57))) { for (int k = 0; k < 3; k++) WRv[k] = t[k]; WR = WRv; }
                 if ((t = part_pos(bones, 28))) { for (int k = 0; k < 3; k++) SLv[k] = t[k]; SL = SLv; } if ((t = part_pos(bones, 51))) { for (int k = 0; k < 3; k++) ELv[k] = t[k]; EL = ELv; }
-                if (rz && !done && (hb != 0 || hd2 != 0) && WL && WR && SL && EL && fattr_cached("norazorback.txt") == 0xFFFFFFFF) {
+                if (rz && !done && (hb != 0 || hd2 != 0) && WL && WR && SL && EL && fattr_cached("razorback.txt") != 0xFFFFFFFF) {
                     float d[3] = {WR[0] - WL[0], WR[1] - WL[1], WR[2] - WL[2]}, l = sqrt_(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                     /* the hand is held at a fixed place on the gun: captured once in the rifle part's frame (+0x14 rotation rows, +0x38
                        position) while he stands calmly, then followed every frame, so the turn animations no longer move it */
@@ -2476,20 +2973,24 @@ void pose_apply(u8 *bones) {
     if (!on) return; float *A = (float *)(c + 0x5BC), ax[3] = {A[0], A[3], A[6]};
     if (ar != 0) pose_chain(bones, 0, ar, ax); if (al != 0) pose_chain(bones, 1, al, ax); }
 __attribute__((naked)) static void bone_stub(void) { __asm__ volatile(
-    "pushal\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t call _bone_log\n\t call _pose_apply\n\t addl $12, %esp\n\t popal\n\t"
+    "pushal\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t pushl 44(%esp)\n\t call _bone_log\n\t call _hip_undo\n\t call _pose_apply\n\t call _hip_apply\n\t addl $12, %esp\n\t popal\n\t"
     "pushl %ebp\n\t movl %esp, %ebp\n\t subl $0x904, %esp\n\t pushl $0x95469\n\t ret"); }
 /* Milestone 95: the body turns with the aim. Character_Update (0x11D7F7) turns the body heading +0x434 toward the target
    +0x4A0 (set just before by 0x119FA0: from the aim while moving, left alone standing) by at most
    min(|gap| x 0.64, 1) x +0x5FC x dt, then rebuilds the character transform from it. For the player the target is the
    aim's heading (pi - aim yaw) and +0x5FC (a rate set per frame by 0x11E950) is 1000, so the step is the whole gap.
    bodylag.txt = the game's own turning. */
-void body_target(u8 *c) {
+/* Dec 6 (user: "the camera lock and body rotation fix disabled for Flint, I want to test something"): Flint (combat skill 2, type +0x324) keeps the game's own body turn and
+   camera turn rate, online and offline, and her picture is not turned ahead. Since v0.122 off by default: noflintturn.txt = the game's turning for her */
+int is_flint(u8 *c) { u8 *ty = c && readable(c + 0xC, 4) ? *(u8 **)(c + 0xC) : 0; return ty && readable(ty + 0x324, 4) && *(u32 *)(ty + 0x324) == 2 && fattr_cached("noflintturn.txt") != 0xFFFFFFFF; }   /* Dec 6 (v0.122): Flint has the turning fixes by default (her special uses the game camera); noflintturn.txt = off (both PCs alike online) */
+#include "strafe.h"
+void body_target(u8 *c, float dt) {
     static u32 off = 2, tl; u32 nw = GetTickCount(); if (nw - tl > 1000) { tl = nw; off = fattr_cached("bodylag.txt") != 0xFFFFFFFF; }
-    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on) return; if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) return;
-    float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
+    int net_body(u8 *); if (g_online ? !net_body(c) : off || c != (u8 *)g_player_char || !g_mouse_on || lock_mode() || is_flint(c)) { sf_clear(c); return; }   /* (Flint's lock-on special: the game turns her, as online since v0.121) */ if (*(u32 *)(c + 0x604) || *(u32 *)(c + 0x638)) { sf_clear(c); return; }
+    float *A = (float *)(c + 0x5BC), h = 3.14159265f - atan2_ext(A[6], A[0]); if (sf_ours(c)) h -= sf_update(c, dt); while (h < 0) h += 6.2831853f; while (h >= 6.2831853f) h -= 6.2831853f;
     *(float *)(c + 0x4A0) = h; *(float *)(c + 0x5FC) = 1000.0f; }
 __attribute__((naked)) static void body_stub(void) { __asm__ volatile(
-    "movl 0xc(%esp), %esi\n\t pushal\n\t pushl %esi\n\t call _body_target\n\t addl $4, %esp\n\t popal\n\t flds 0x4a0(%esi)\n\t pushl $0x11D801\n\t ret"); }
+    "movl 0xc(%esp), %esi\n\t pushal\n\t pushl 8(%ebp)\n\t pushl %esi\n\t call _body_target\n\t addl $8, %esp\n\t popal\n\t flds 0x4a0(%esi)\n\t pushl $0x11D801\n\t ret"); }
 /* Milestone 96: widescreen in the game itself. A camera's projection object holds the half-extents of the view at unit distance:
    +0x24 horizontal (1.0), +0x28 vertical (0.75; the game keeps +0x28 = +0x24 x 0.75 and the aspect +0x2c = 4/3). 0x6AB30 builds
    the projection from the viewport and +0x24, 0x6AD00 the left/right culling planes from +0x24, 0x6AD90 the top/bottom ones
@@ -2551,10 +3052,27 @@ __attribute__((naked)) static void widen_old2(void) { __asm__ volatile(
 static void hit_note(u8 *w, u32 hit, u32 path);
 static u32 (__stdcall *g_bray)(u32, u32, u32, u32, u32, u32) = (u32 (__stdcall *)(u32, u32, u32, u32, u32, u32))0x230040;
 static u32 weapon_owner(u32 w);
+#include "ledge.h"
 u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
     int mine_ = !g_online && g_player_char && weapon_owner(a0) == (u32)g_player_char;   /* Dec 2: a squad-mate within 3 m had his shots steered too */
+    if (g_online && a3 > 0x10000 && readable((void *)a3, 12)) {   /* (no file switch: every PC must do the same) */   /* Dec 6: online, a zoomed player's ray follows the game's scope camera, ~110 mrad above the aim
+           the player sees (shots off the scope's crosshair). Every PC steers it the same way, from that character's own state: its facing and aim pitch (+0x5F4, from the inputs) */
+        u32 net_flags(u8 *); u8 *oc = (u8 *)weapon_owner(a0); float *d = (float *)a3;
+        if (oc && readable(oc + 0x7A8, 4) && *(u32 *)(oc + 0x7A8) && (net_flags(oc) & 1) && readable(oc + 0x5F4, 4)) { float *A = (float *)(oc + 0x5BC), fx = -A[2], fz = -A[8], h = sqrt_(fx * fx + fz * fz), p = *(float *)(oc + 0x5F4);
+            if (h > 0.01f && p > -1.5f && p < 1.5f) { float sp, cp; __asm__("fsin" : "=t"(sp) : "0"(p)); __asm__("fcos" : "=t"(cp) : "0"(p)); d[0] = fx / h * cp; d[1] = sp; d[2] = fz / h * cp; } } }
+    if (g_online && scoped() && g_player_char && weapon_owner(a0) == (u32)g_player_char && a3 > 0x10000 && readable((void *)a3, 12)) {   /* Dec 6 probe: online scoped shot vs our scope's crosshair */
+        extern float g_cb[3], atan2_ext(float, float); float *d = (float *)a3, F[3] = {-g_cb[0], -g_cb[1], -g_cb[2]}; static u32 nl;
+        if (nl < 60) { nl++; float hd = sqrt_(d[0] * d[0] + d[2] * d[2]), hf = sqrt_(F[0] * F[0] + F[2] * F[2]); float dy = atan2_ext(d[0], d[2]) - atan2_ext(F[0], F[2]), dp = atan2_ext(d[1], hd) - atan2_ext(F[1], hf);
+            while (dy > 3.14159f) dy -= 6.28318f; while (dy < -3.14159f) dy += 6.28318f; out("  [scopeshot] online ray vs crosshair mrad: sideways "); fo(dy); out("up "); fo(dp); out("\r\n"); } }
     {   /* the hit ray starts near Flint and points along her facing, not along the aim the loader chose: for a zoomed shot or a special's
            locked shot (g_zT set by aim_fix within 0.2 s) it is steered at that point. Only a ray starting within 3 m of Flint (the player's) */
+        {   /* Dec 6: in her special the loader re-aims once per pull of the trigger (aim_fix); the game turned the burst's later bullets back to its own aim, 6-9 degrees off the
+               crosshair: each of her bullets within 1.5 s goes at the burst's crosshair point, turned with our camera since */
+            extern float g_xh[3]; extern u32 g_xh_t; extern float g_eye_ours[3], g_cr[3], g_cu[3], g_cb[3];
+            if (mine_ && g_xh_t && GetTickCount() - g_xh_t < 1500 && lock_mode() && !scoped() && g_player_char && a2 > 0x10000 && a3 > 0x10000 && readable((void *)a2, 12) && readable((void *)a3, 12)) {
+                u8 *pc = (u8 *)g_player_char; float *pp = ((float *(__thiscall *)(void *))(*(u32 **)pc)[0x40 / 4])(pc) + 9; float *o = (float *)a2, *d = (float *)a3, e[3] = {o[0] - pp[0], o[1] - pp[1], o[2] - pp[2]};
+                if (e[0] * e[0] + e[1] * e[1] + e[2] * e[2] < 9.0f) { float v[3], l = 0; for (int q = 0; q < 3; q++) { v[q] = g_eye_ours[q] + g_cr[q] * g_xh[0] + g_cu[q] * g_xh[1] + g_cb[q] * g_xh[2] - o[q]; l += v[q] * v[q]; }
+                    if (l > 1.0f) { float sl = sqrt_(l); for (int q = 0; q < 3; q++) d[q] = v[q] / sl; static u32 nb; nb++; static u32 tl; u32 nw = GetTickCount(); if (nw - tl > 2000) { tl = nw; out("  [specialray] bullets steered at the crosshair: "); dec(nb); out("\r\n"); } } } } }
         extern float g_zT[3]; extern u32 g_zT_t; if (mine_ && !scoped()) zt_refresh();   /* (zoomed shots keep their crosshair point) */
         if (mine_ && g_zT_t && GetTickCount() - g_zT_t < 200 && g_player_char && a2 > 0x10000 && a3 > 0x10000 && readable((void *)a2, 12) && readable((void *)a3, 12)) {
             u8 *pc = (u8 *)g_player_char; float *pp = ((float *(__thiscall *)(void *))(*(u32 **)pc)[0x40 / 4])(pc) + 9;
@@ -2572,6 +3090,8 @@ u32 __stdcall bray_wrap(u32 a0, u32 a1, u32 a2, u32 a3, u32 a4, u32 a5) {
         the target (head, hips, left, right; kept while it hits). Retrying within one shot crashed the game (the target hit twice) */
         extern int g_aim_part; u8 *lock_target(void); u8 *tg = lock_target(); u32 h0 = *(u32 *)(a4 + 0x44);
         (void)tg; (void)h0; g_aim_part = 0; }   /* (off: aiming at the head after a miss went over shorter enemies) */
+    if (steered_ && lock_mode() && a4 > 0x10000 && readable((void *)(a4 + 0x44), 4)) { extern int g_box_part; u8 *box_target(void); u8 *bt = box_target(); u32 hit = *(u32 *)(a4 + 0x44);
+        if (bt && hit != (u32)bt) { g_box_part = (g_box_part + 1) % 3; static u32 nb; if (nb++ < 200) { out("  [boxpart] blocked, next shot at part "); dec((u32)g_box_part); out(" (0 chest, 1 head, 2 hips)\r\n"); } } }
     if (steered_ && lock_mode()) { static u32 nl; if (nl++ < 3000) { u32 hit = (a4 > 0x10000 && readable((void *)(a4 + 0x44), 4)) ? *(u32 *)(a4 + 0x44) : 0; u8 *lock_target(void);
         out("  [lockray] hit "); hex(hit); out(hit && hit == (u32)g_zT_char ? " = the target" : hit ? " (something else)" : " (nothing)"); out(" range left x10 "); if (a5 > 0x10000 && readable((void *)a5, 4)) dec((u32)(*(float *)a5 * 10));
         if (g_zT_char && hit != (u32)g_zT_char && char_is(g_zT_char) && a2 > 0x10000 && readable((void *)a2, 12)) { float *x = char_xf(g_zT_char) + 9, *o = (float *)a2;   /* a miss: how far the target, the aim point relative to its position */
@@ -2667,7 +3187,12 @@ __attribute__((naked)) static void hs_stub(void) { __asm__ volatile(
 void bullet_fix(u8 *f) {
     u8 *w = *(u8 **)(f + 0x114); float *pos = (float *)(f + 0x18), *dir = (float *)(f + 0x30);
     aim_fix(w, pos, dir);
-    extern u32 g_ourcam; if (!g_ourcam) return;   /* the game's camera: the game's own aiming */
+    if (g_online && scoped() && w && *(u8 **)(w + 8) == (u8 *)g_player_char) {   /* Dec 6 probe: online scoped projectile vs our scope's crosshair (direction, and its start against our eye) */
+        extern float g_cb[3], g_cr[3], g_cu[3], g_eye_ours[3], atan2_ext(float, float); float F[3] = {-g_cb[0], -g_cb[1], -g_cb[2]}; static u32 nl;
+        if (nl < 60) { nl++; float hd = sqrt_(dir[0] * dir[0] + dir[2] * dir[2]), hf = sqrt_(F[0] * F[0] + F[2] * F[2]); float dy = atan2_ext(dir[0], dir[2]) - atan2_ext(F[0], F[2]), dp = atan2_ext(dir[1], hd) - atan2_ext(F[1], hf);
+            while (dy > 3.14159f) dy -= 6.28318f; while (dy < -3.14159f) dy += 6.28318f; float e[3] = {pos[0] - g_eye_ours[0], pos[1] - g_eye_ours[1], pos[2] - g_eye_ours[2]};
+            out("  [scopeproj] online projectile vs crosshair mrad: sideways "); fo(dy); out("up "); fo(dp); out("start from our eye mm right "); fo(e[0] * g_cr[0] + e[1] * g_cr[1] + e[2] * g_cr[2]); out("up "); fo(e[0] * g_cu[0] + e[1] * g_cu[1] + e[2] * g_cu[2]); out("back "); fo(e[0] * g_cb[0] + e[1] * g_cb[1] + e[2] * g_cb[2]); out("\r\n"); } }
+    extern u32 g_ourcam; if (!g_ourcam || flint_gameaim()) return;   /* the game's camera: the game's own aiming */
     u8 *own = w ? *(u8 **)(w + 8) : 0;
     static u32 n; if (n < 12) { n++; out("  [bullet] own "); hex((u32)own); out(own == (u8 *)g_player_char ? " PLAYER" : ""); out(" pos "); fo(pos[0]); fo(pos[1]); fo(pos[2]); out(" dir "); fo(dir[0]); fo(dir[1]); fo(dir[2]);
         out(" eye "); fo(g_eye_ours[0]); fo(g_eye_ours[1]); fo(g_eye_ours[2]); out(" camfwd "); fo(-g_cb[0]); fo(-g_cb[1]); fo(-g_cb[2]); out(" camup "); fo(g_cu[0]); fo(g_cu[1]); fo(g_cu[2]);
@@ -2698,7 +3223,7 @@ void input_patch(void) {
         if (ok && !old) { p2[0] = 0xE9; *(u32 *)(p2 + 1) = s2 - (0x6AD00 + 5); p2[5] = 0x90; out("Widescreen culling hook: on (projection left 4:3, squeezed by the viewer)\r\n"); ok = 0; p1 = 0; }
         if (ok) { p1[0] = 0xE9; *(u32 *)(p1 + 1) = s1 - (0x6AB30 + 5); p2[0] = 0xE9; *(u32 *)(p2 + 1) = s2 - (0x6AD00 + 5); p2[5] = 0x90; out("Widescreen camera hooks: on\r\n"); } else if (p1) out("Widescreen camera hooks: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x11D7F7; static const u8 e[10] = {0x8B, 0x74, 0x24, 0x0C, 0xD9, 0x86, 0xA0, 0x04, 0x00, 0x00}; int ok = 1; for (int k = 0; k < 10; k++) if (p[k] != e[k]) ok = 0;
-        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)body_stub - (0x11D7F7 + 5); for (int k = 5; k < 10; k++) p[k] = 0x90; out("Body turn hook: on\r\n"); } else out("Body turn hook: bytes differ\r\n"); }
+        if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)body_stub - (0x11D7F7 + 5); for (int k = 5; k < 10; k++) p[k] = 0x90; out("Body turn hook: on\r\n"); sf_hooks(); } else out("Body turn hook: bytes differ\r\n"); }
     if (fattr_cached("vsclog.txt") != 0xFFFFFFFF) { static const u8 e[6] = {0x56, 0x57, 0x8B, 0x3D, 0x40, 0xBD}; if (hook6(0x36F6C0, vsc_stub, e)) out("VS constant probe: on\r\n"); }
     {   static const u8 e[6] = {0x83, 0xEC, 0x60, 0x53, 0x32, 0xDB}; if (hook6(0x22F1D0, fb_stub, e)) out("Fire probe: on\r\n"); else out("Fire probe: bytes differ\r\n"); }
     {   /* performance (Nov 21): D3D's write-combine flush 0x372180 sets bit 16 of the GPU register 0x100410 and polls it until clear - three
@@ -2714,11 +3239,15 @@ void input_patch(void) {
         for (int i = 0; i < 2; i++) { u8 *p = (u8 *)as[i]; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x2250B0) { *(s32 *)(p + 1) = (s32)((u32)palloc_wrap - (as[i] + 5)); na++; } }
         { u8 *p = (u8 *)0x22F1F5; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x22BAC0) { *(s32 *)(p + 1) = (s32)((u32)pspawn_wrap - (0x22F1F5 + 5)); na += 10; } }
         out("Projectile owner hooks: "); dec(na); out(" (12 = all)\r\n"); }
+    ledge_patch();
     {   u8 *p = (u8 *)0x2309ED; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230040) { *(s32 *)(p + 1) = (s32)((u32)bray_wrap - (0x2309ED + 5)); out("Hit marker hook: on\r\n"); } else out("Hit marker hook: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x2309CB; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230400) { *(s32 *)(p + 1) = (s32)((u32)bray2_wrap - (0x2309CB + 5)); out("Hit marker hook 2: on\r\n"); } else out("Hit marker hook 2: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x231868; if (p[0] == 0xE8 && (u32)(p + 5) + *(s32 *)(p + 1) == 0x230860) { *(s32 *)(p + 1) = (s32)((u32)hs_stub - (0x231868 + 5)); out("Hitscan aim hook: on\r\n"); } else out("Hitscan aim hook: bytes differ\r\n"); }
     {   u8 *p = (u8 *)0x12CA48; static const u8 e[9] = {0x8B, 0x4D, 0x08, 0xD9, 0x81, 0x78, 0x04, 0x00, 0x00}; int ok = 1; for (int k = 0; k < 9; k++) if (p[k] != e[k]) ok = 0;
         if (ok) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)sprint_stub - (0x12CA48 + 5); for (int k = 5; k < 9; k++) p[k] = 0x90; out("Sprint (Left Shift): on\r\n"); } }
+    gt_hooks();   /* Dec 6: the gamer tag */
+    lo_hooks(); zoom_hooks(); lb_hooks();   /* Dec 8: edit class (starting weapons) */
+    pn_hooks();   /* Dec 8: renamed profiles (profile_names.txt) */
     if (fattr_cached("camxflog.txt") != 0xFFFFFFFF) { u8 *p = (u8 *)0x2338C0; if (p[0] == 0x53 && p[1] == 0x8B && p[2] == 0x4C && p[3] == 0x24 && p[4] == 0x10) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)mul_stub - (0x2338C0 + 5); g_xf_log = fattr_cached("camxflog.txt") != 0xFFFFFFFF; out("Camera transform hook: on\r\n"); } }
     out(fattr_cached("gamecamera.txt") == 0xFFFFFFFF ? "Camera: Division-style (gamecamera.txt for the game's own)\r\n" : "Camera: the game's own (gamecamera.txt)\r\n");
     if (fattr_cached("viewdump.txt") != 0xFFFFFFFF) { u8 *p = (u8 *)0x6C370; if (p[0] == 0xBA) { p[0] = 0xE9; *(u32 *)(p + 1) = (u32)view_stub - (0x6C370 + 5); g_view_dump = 1; } }
