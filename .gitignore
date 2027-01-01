@@ -9,6 +9,7 @@
 !/tools/
 !/dist/
 !/loader/
+!/.github/
 
 /tools/__pycache__/
 /tools/names.json
